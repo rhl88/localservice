@@ -84,7 +84,7 @@ php artisan app:install cmspro.localservice
 
 > **设置页 Tab 结构**：「基本配置」Tab 含保存设置与生成安装/卸载脚本入口；「开放 API」Tab 含启用开关与密钥管理；「服务命令」Tab 展示当前环境检测信息（运行平台、服务名、PHP 运行用户、exec/shell_exec 是否可用、脚本目录）与平台对应的手动管理命令（Windows 为 `sc` 命令，Linux 为 `systemctl` 命令及 PHP 用户 sudo 免密授权一次性配置），每条命令带一键复制按钮——适用于 PHP 禁用 `exec/shell_exec`（宝塔等面板常见）或运行用户权限不足、后台启停按钮无法直接执行的场景，命令内容与后端 `runServiceCommand()` 降级提示保持一致。
 
-> **命令终端说明**：「命令终端」在本地服务所在系统上执行命令。执行链路优先经本地 Go 服务的 `system.exec` 任务（Windows `cmd /C`、Linux `sh -c`，Windows 输出自动 GBK→UTF-8，不受 PHP disable_functions 限制）；本地服务离线时自动降级为 PHP `exec/shell_exec` 直接执行（两函数均被禁用时提示先启动本地服务）。`cd` 为内置命令（支持相对路径与 Linux `~`），由服务端解析目录并维护会话工作目录——shell 每次执行均为独立进程，普通命令在投递前会自动包装 cd 前缀；交互式程序（vim/top 等）不可用；单次执行超时 30-300 秒可调；`clear`/`cls` 清屏、`help` 内置帮助；每次执行写入 Laravel 审计日志（命令、目录、退出码、执行通道、管理员 ID）。命令以本地服务运行身份直接作用于服务器，请谨慎操作高危命令。
+> **命令终端说明**：「命令终端」在本地服务所在系统上执行命令。Windows 下命令整段写入临时 bat 脚本经本地 Go 服务 `system.script` 执行（避开 `cmd /C` 参数转义对命令内引号的破坏——曾导致 `cd /d "路径" && 命令` 报「文件名、目录名或卷标语法不正确」），Linux 经 `system.exec`（`sh -c`）；均不受 PHP disable_functions 限制；本地服务离线时自动降级为 PHP `exec/shell_exec` 直接执行（两函数均被禁用时提示先启动本地服务）。Windows 输出编码做两级修复：GBK 字节常规转码，并补偿 Go 端 `utf8.Valid` 门控缺陷（GBK 中文字节序列恰为合法 UTF-8 时被直通产生生僻字符乱码，PHP 端按「非 ASCII 集中于 U+0080-U+07FF 且 GBK 重解码后常用汉字显著增加」启发式还原）。`cd` 为内置命令（支持相对路径与 Linux `~`），由服务端解析目录并维护会话工作目录——shell 每次执行均为独立进程，普通命令投递前自动进入会话目录；交互式程序（vim/top 等）不可用；单次执行超时 30-300 秒可调；`clear`/`cls` 清屏、`help` 内置帮助；每次执行写入 Laravel 审计日志（命令、目录、退出码、执行通道、管理员 ID）。命令以本地服务运行身份直接作用于服务器，请谨慎操作高危命令。
 
 ### 3.3 服务状态验证
 
@@ -197,6 +197,11 @@ CmsproLocalservice/
 - 根因：卸载重装后 PHP 端 Token 已重新生成，而运行中的 Go 服务进程仍持有旧 Token，双方认证失败（HTTP 401），后台即显示服务离线
 - 处理：在「基本配置」页面重新保存设置或重新生成 Token（会自动同步 Go 配置文件），然后重启 Go 服务（Windows 管理员执行 `sc stop CmsProLocalService && sc start CmsProLocalService`；Linux 执行 `systemctl restart CmsProLocalService`）
 - v1.1.5 起安装/升级时自动同步 Go 配置文件，重装后只需重启 Go 服务即可恢复
+
+### Q7：命令终端 Windows 输出乱码？
+
+- 命令终端已内置两级修复：Windows 输出为 GBK 时常规转码；Go 端 `utf8.Valid` 门控把「恰好构成合法 UTF-8 的 GBK 字节」直通时，PHP 端按启发式（非 ASCII 集中于 U+0080-U+07FF 且 GBK 重解码后常用汉字显著增加）自动还原
+- 若仍遇到个别命令输出乱码，可在终端执行 `chcp` 确认系统代码页，并反馈至本地服务版本迭代
 
 ---
 

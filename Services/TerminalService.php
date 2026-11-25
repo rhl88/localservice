@@ -94,7 +94,24 @@ class TerminalService
         $wrapped = $this->wrapCwd($command, $cwd, $isWindows);
 
         $startedAt = microtime(true);
-        $result = $this->execViaService($wrapped, $timeout);
+
+        // Windows 经临时 bat 脚本执行：Go 的 cmd /C 参数转义会把命令内引号变为 \"，
+        // cmd 解析错乱后报「文件名、目录名或卷标语法不正确」（cd 路径引号场景必现），
+        // 故投递 system.script（bat 文件）规避参数转义；Linux 无此问题，保持 system.exec
+        if ($isWindows) {
+            $script = "@echo off\r\n";
+            if ($cwd !== '') {
+                $script .= 'cd /d "' . $cwd . '"' . "\r\n";
+            }
+            $script .= $command . "\r\n";
+            $taskType = 'system.script';
+            $taskParams = ['script' => $script, 'type' => 'bat', 'timeout' => $timeout];
+        } else {
+            $taskType = 'system.exec';
+            $taskParams = ['command' => $wrapped, 'timeout' => $timeout];
+        }
+
+        $result = $this->execViaService($taskType, $taskParams, $timeout);
 
         // Go 端业务错误（如任务执行失败）直接透传，不降级
         if ($result !== null && isset($result['error'])) {
@@ -117,6 +134,9 @@ class TerminalService
                 'message' => '本地服务未运行且 PHP 端 exec/shell_exec 被禁用，无法执行命令；请先在仪表盘启动本地服务',
             ];
         }
+
+        // Windows GBK 输出修复（含 Go utf8.Valid 门控直通补偿）
+        $result['stdout'] = $this->fixGbkOutput($result['stdout']);
 
         Log::info('命令终端执行命令', [
             'command' => $command,
@@ -141,18 +161,15 @@ class TerminalService
     }
 
     /**
-     * 经本地 Go 服务 system.exec 任务执行。
+     * 经本地 Go 服务执行任务（Windows 为 system.script/bat，Linux 为 system.exec）。
      * 服务不可用返回 null（调用方降级 PHP）；任务执行失败返回 error 结构（透传给用户）。
      *
      * @return array{stdout:string, exit_code:int}|array{error:string}|null
      */
-    protected function execViaService(string $wrapped, int $timeout): ?array
+    protected function execViaService(string $taskType, array $taskParams, int $timeout): ?array
     {
         try {
-            $res = $this->client->exec('cmspro.localservice', 'system.exec', [
-                'command' => $wrapped,
-                'timeout' => $timeout,
-            ], $timeout + 10);
+            $res = $this->client->exec('cmspro.localservice', $taskType, $taskParams, $timeout + 10);
         } catch (\Throwable $e) {
             return null;
         }
@@ -197,7 +214,7 @@ class TerminalService
         }
 
         if ($isWindows) {
-            $stdout = $this->toUtf8($stdout);
+            $stdout = $this->fixGbkOutput($stdout);
         }
 
         return ['stdout' => $stdout, 'exit_code' => (int) $exitCode];
@@ -313,6 +330,56 @@ class TerminalService
     protected function isWindows(): bool
     {
         return PHP_OS_FAMILY === 'Windows';
+    }
+
+    /**
+     * Windows 命令输出编码修复。
+     *
+     * 背景：Go 端（system.exec / system.script）以 utf8.Valid 判定是否需要 GBK→UTF-8 转码，
+     * 但 GBK 中文输出的字节序列极易恰好构成合法 UTF-8（如「正在」的 GBK 编码 D5FD D4DA
+     * 每个字节都落在合法 UTF-8 双字节范围内），此时 Go 跳过转码把 GBK 字节当 UTF-8 直通，
+     * 产生「生僻字符」形态的乱码。该缺陷在 Go 二进制内，PHP 端做补偿性修复。
+     *
+     * 判定特征：直通文本是合法 UTF-8，且非 ASCII 字符集中在 U+0080-U+07FF
+     * （GBK 双字节序列被解码为拉丁扩展/希腊/西里尔等生僻区），把字节按 GBK 重解码后
+     * 常用汉字（U+4E00-U+9FFF）数量显著增加 —— 满足则判定为直通并采用重解码结果。
+     * 正确的 UTF-8 中文全部落在 U+4E00 以上，suspect 占比为 0，不会被误伤。
+     */
+    protected function fixGbkOutput(string $text): string
+    {
+        if ($text === '' || !mb_check_encoding($text, 'UTF-8')) {
+            // 非法 UTF-8：按 Windows GBK 输出常规转码
+            return $this->toUtf8($text);
+        }
+
+        // 统计非 ASCII 字符分布
+        $nonAscii = 0;
+        $suspect = 0;
+        foreach (mb_str_split($text) as $ch) {
+            $cp = mb_ord($ch, 'UTF-8');
+            if ($cp > 0x7F) {
+                $nonAscii++;
+                if ($cp <= 0x7FF) {
+                    $suspect++;
+                }
+            }
+        }
+        if ($nonAscii === 0 || $suspect / $nonAscii < 0.6) {
+            return $text;
+        }
+
+        // 按 GBK 重解码，常用汉字显著增加才判定为直通
+        $redecoded = @mb_convert_encoding($text, 'UTF-8', 'GBK');
+        if ($redecoded === false || $redecoded === '' || !mb_check_encoding($redecoded, 'UTF-8')) {
+            return $text;
+        }
+
+        $hanCount = preg_match_all('/[\x{4E00}-\x{9FFF}]/u', $text) ?: 0;
+        $hanRe = preg_match_all('/[\x{4E00}-\x{9FFF}]/u', $redecoded) ?: 0;
+        if ($hanRe > $hanCount && $hanRe >= 4) {
+            return $redecoded;
+        }
+        return $text;
     }
 
     /**

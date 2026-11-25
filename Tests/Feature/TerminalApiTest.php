@@ -78,8 +78,9 @@ class TerminalApiTest extends LocalserviceTestCase
 
         Http::fake(function ($request) {
             $payload = json_decode($request->body(), true) ?: [];
-            // 校验投递给 Go 的是 system.exec 任务
-            $this->assertSame('system.exec', $payload['type'] ?? null);
+            // Windows 走 system.script（bat 规避 cmd /C 引号转义问题），Linux 走 system.exec
+            $expectedType = PHP_OS_FAMILY === 'Windows' ? 'system.script' : 'system.exec';
+            $this->assertSame($expectedType, $payload['type'] ?? null);
 
             return Http::response([
                 'code' => 0,
@@ -105,10 +106,10 @@ class TerminalApiTest extends LocalserviceTestCase
     {
         $this->actingAdmin();
 
-        $capturedCommand = null;
-        Http::fake(function ($request) use (&$capturedCommand) {
+        $capturedParams = null;
+        Http::fake(function ($request) use (&$capturedParams) {
             $payload = json_decode($request->body(), true) ?: [];
-            $capturedCommand = $payload['params']['command'] ?? null;
+            $capturedParams = $payload ?? [];
 
             return Http::response(['code' => 0, 'data' => ['stdout' => 'ok', 'exit_code' => 0]]);
         });
@@ -122,11 +123,16 @@ class TerminalApiTest extends LocalserviceTestCase
             'cwd' => $cwd,
         ])->assertOk()->assertJsonPath('code', 0);
 
-        // 命令包装 cd 前缀
+        // Windows：整段写临时 bat（@echo off + cd /d + 命令）；Linux：command 包装 cd 前缀
         if ($isWindows) {
-            $this->assertSame('cd /d "' . $cwd . '" && ls -la', $capturedCommand);
+            $this->assertSame('system.script', $capturedParams['type'] ?? null);
+            $this->assertSame('bat', $capturedParams['params']['type'] ?? null);
+            $this->assertStringContainsString('@echo off', $capturedParams['params']['script'] ?? '');
+            $this->assertStringContainsString('cd /d "' . $cwd . '"', $capturedParams['params']['script'] ?? '');
+            $this->assertStringContainsString('ls -la', $capturedParams['params']['script'] ?? '');
         } else {
-            $this->assertSame("cd '" . $cwd . "' && ls -la", $capturedCommand);
+            $this->assertSame('system.exec', $capturedParams['type'] ?? null);
+            $this->assertSame("cd '" . $cwd . "' && ls -la", $capturedParams['params']['command'] ?? null);
         }
         // cwd 原样回传，维持会话目录
         $this->assertSame($cwd, $response->json('data.cwd'));
@@ -233,5 +239,28 @@ class TerminalApiTest extends LocalserviceTestCase
             'command' => 'echo hi',
             'timeout' => 5000,
         ])->assertOk()->assertJsonPath('code', 422);
+    }
+
+    /**
+     * fixGbkOutput 启发式：GBK 直通（Go utf8.Valid 门控缺陷）还原、正常 UTF-8 与 ASCII 零误伤。
+     */
+    public function test_gbk_output_fix_handles_passthrough_and_utf8(): void
+    {
+        $service = app(TerminalService::class);
+        $method = new \ReflectionMethod($service, 'fixGbkOutput');
+        $method->setAccessible(true);
+        $fix = fn (string $s) => $method->invoke($service, $s);
+
+        // GBK 原始字节（非法 UTF-8）→ 常规 GBK 转码
+        $gbkBytes = iconv('UTF-8', 'GBK', '系统找不到指定的路径。');
+        $this->assertStringContainsString('系统找不到指定的路径。', $fix($gbkBytes));
+
+        // 正确的 UTF-8 中文输出 → 原样保留
+        $correct = "正在 Ping www.baidu.com\n来自 183.240.99.224 的回复: 字节=32 时间=24ms";
+        $this->assertSame($correct, $fix($correct));
+
+        // 纯 ASCII → 原样保留
+        $ascii = "Microsoft Windows [Version 10.0.19045]\r\nC:\\Windows\\system32>";
+        $this->assertSame($ascii, $fix($ascii));
     }
 }
