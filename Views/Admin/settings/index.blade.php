@@ -105,6 +105,12 @@
                                     </div>
                                     <div class="item-tips">本地服务使用的时区，影响任务和日志的时间显示；修改后需重启服务生效</div>
                                 </div>
+
+                                <div class="settings-item">
+                                    <label class="item-label">任务执行用户</label>
+                                    <input type="text" name="run_as_user" class="layui-input" style="display:inline-block;width:200px;" placeholder="留空自动探测">
+                                    <div class="item-tips">仅 Linux 生效：以 root 运行的任务命令（含命令终端）将降权到该用户执行，避免产生的日志/缓存文件属主为 root 导致 Web 读写失败。留空自动探测 www/www-data/nginx/apache；填 <code>root</code> 或 <code>-</code> 关闭降权；修改后需重启服务生效</div>
+                                </div>
                             </div>
 
                             <div class="btn-area">
@@ -224,6 +230,7 @@ layui.use(['form', 'layer', 'jquery', 'element'], function(){
                 if (d.open_api_enabled !== null) $('select[name="open_api_enabled"]').val(String(d.open_api_enabled));
                 if (d.open_api_key) $('input[name="open_api_key"]').val(d.open_api_key);
                 if (d.timezone) $('select[name="timezone"]').val(d.timezone);
+                if (d.run_as_user !== null && d.run_as_user !== undefined) $('input[name="run_as_user"]').val(d.run_as_user);
                 form.render();
             },
             error: function() {
@@ -248,7 +255,8 @@ layui.use(['form', 'layer', 'jquery', 'element'], function(){
                 log_retention_days: parseInt(field.log_retention_days),
                 open_api_enabled: parseInt(field.open_api_enabled || 0),
                 open_api_key: field.open_api_key || '',
-                timezone: field.timezone || 'Asia/Shanghai'
+                timezone: field.timezone || 'Asia/Shanghai',
+                run_as_user: field.run_as_user || ''
             }),
             success: function(res) {
                 layer.close(loading);

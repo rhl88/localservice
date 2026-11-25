@@ -2,7 +2,7 @@
     "id": "cmspro.localservice",
     "name": "本地服务",
     "description": "CmsPro 本地系统服务，提供浏览器自动化、进程管理、文件操作等系统级能力",
-    "version": "1.4.2",
+    "version": "1.4.3",
     "author": "CmsPro",
     "require": {
         "php": ">=8.1",
@@ -128,6 +128,13 @@
                     "type": "number",
                     "value": "30",
                     "tips": "超过天数的任务/日志自动清理"
+                },
+                {
+                    "name": "run_as_user",
+                    "title": "任务执行用户",
+                    "type": "text",
+                    "value": "",
+                    "tips": "仅 Linux：任务命令降权到此用户执行，避免 root 属主文件；留空自动探测 www/www-data/nginx/apache，填 root 或 - 关闭降权"
                 }
             ]
         }

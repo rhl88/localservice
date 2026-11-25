@@ -22,16 +22,21 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/transform"
+
+	"cmspro-local-service/internal/task"
 )
 
 // ExecStream 命令流式执行（SSE），供后台命令终端实时回显。
 // POST /api/exec/stream  body: {app_id, shell, script, command, timeout}
 //   - Windows: script 为完整 bat 内容（PHP 端已组装 cd /d 前缀），写入临时 bat 经 cmd 执行
 //   - Linux:   command 经 sh -c 执行
+//
 // 输出（stdout+stderr 合并）逐行 GBK→UTF-8（Windows）后以 SSE data 事件推送：
-//   data: {"type":"line","text":"..."}      每行输出
-//   data: {"type":"done","exit_code":N}     进程结束
-//   data: {"type":"error","text":"..."}     执行异常
+//
+//	data: {"type":"line","text":"..."}      每行输出
+//	data: {"type":"done","exit_code":N}     进程结束
+//	data: {"type":"error","text":"..."}     执行异常
+//
 // 客户端断开或超时自动终止进程。
 func (h *Handlers) ExecStream(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -86,7 +91,8 @@ func (h *Handlers) ExecStream(w http.ResponseWriter, r *http.Request) {
 		defer os.Remove(batPath)
 		cmd = exec.CommandContext(ctx, "cmd", "/C", batPath)
 	} else {
-		cmd = exec.CommandContext(ctx, "sh", "-c", req.Command)
+		// Linux 以 root 运行时降权到 Web 用户执行，避免终端产物属主为 root
+		cmd = task.BuildShellCmd(ctx, req.Command)
 	}
 
 	// stdout/stderr 合并到同一管道，逐行读取（io.Pipe 返回读端、写端）

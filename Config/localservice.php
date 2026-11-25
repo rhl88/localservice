@@ -21,4 +21,7 @@ return [
     'timeout' => 30,
     // 时区（Go 服务默认 Asia/Shanghai）
     'timezone' => 'Asia/Shanghai',
+    // Linux 任务命令降权执行用户（Go 端 run_as_user）
+    // 空 = 自动探测（www / www-data / nginx / apache 中存在的用户）；"root" 或 "-" 关闭降权
+    'run_as_user' => '',
 ];

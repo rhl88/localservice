@@ -41,7 +41,8 @@ func (h *SystemExecHandler) Execute(ctx context.Context, params map[string]inter
 	if runtime.GOOS == "windows" {
 		cmd = exec.CommandContext(ctx, "cmd", "/C", command)
 	} else {
-		cmd = exec.CommandContext(ctx, "sh", "-c", command)
+		// Linux 以 root 运行时降权到 Web 用户执行，避免任务产物（日志/缓存）属主为 root
+		cmd = BuildShellCmd(ctx, command)
 	}
 
 	output, err := cmd.CombinedOutput()
@@ -181,7 +182,8 @@ func (h *SystemScriptHandler) Execute(ctx context.Context, params map[string]int
 	defer os.Remove(scriptPath)
 
 	args := append(interpArgs, scriptPath)
-	cmd := exec.CommandContext(ctx, interpreter, args...)
+	// Linux 以 root 运行时降权到 Web 用户执行（与 system.exec 保持一致）
+	cmd := BuildUserCmd(ctx, interpreter, args...)
 
 	output, err := cmd.CombinedOutput()
 	// 编码转换：bat/ps1 在 Windows 下默认输出 GBK；其它情况按 UTF-8 检测
@@ -244,11 +246,11 @@ func (h *SystemNetworkHandler) Execute(ctx context.Context, params map[string]in
 			}
 		}
 		result = append(result, map[string]interface{}{
-			"name":       iface.Name,
-			"mac":        iface.HardwareAddr.String(),
-			"mtu":        iface.MTU,
-			"up":         iface.Flags&net.FlagUp != 0,
-			"addresses":  addrs,
+			"name":      iface.Name,
+			"mac":       iface.HardwareAddr.String(),
+			"mtu":       iface.MTU,
+			"up":        iface.Flags&net.FlagUp != 0,
+			"addresses": addrs,
 		})
 	}
 

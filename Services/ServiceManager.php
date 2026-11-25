@@ -208,6 +208,7 @@ class ServiceManager
                 . "# 确保二进制和包装脚本有执行权限\n"
                 . "chmod +x \"" . $binary . "\" \"" . $wrapperPath . "\"\n\n"
                 . "unlockSystemdDir\n\n"
+                . $this->webUserRepairSnippet()
                 . "# 生成 systemd unit 文件\n"
                 . "cp \"" . $unitPath . "\" \"\$UNIT_FILE\"\n"
                 . "systemctl daemon-reload\n"
@@ -233,6 +234,27 @@ class ServiceManager
                 'display_name' => $display,
             ],
         ];
+    }
+
+    /**
+     * Linux 安装脚本片段：修复历史版本以 root 运行任务产生的日志/缓存文件属主。
+     * 依次探测 www / www-data / nginx / apache 中存在的 Web 用户，
+     * 存在则将 storage/logs 与 storage/framework 递归 chown 给该用户；
+     * 未检测到则跳过（不影响安装）。仅对 base_path 下的这两个目录生效，不触碰用户上传目录。
+     */
+    protected function webUserRepairSnippet(): string
+    {
+        return "# 修复历史版本以 root 运行任务产生的日志/缓存文件属主（改为 Web 用户）\n"
+            . "WEB_USER=\"\"\n"
+            . "for u in www www-data nginx apache; do\n"
+            . "  if id -u \"\$u\" >/dev/null 2>&1; then WEB_USER=\"\$u\"; break; fi\n"
+            . "done\n"
+            . "if [ -n \"\$WEB_USER\" ]; then\n"
+            . "  echo \"正在修复 storage 日志/缓存文件属主为 \$WEB_USER ...\"\n"
+            . "  chown -R \"\$WEB_USER:\$WEB_USER\" \"" . base_path() . "/storage/logs\" \"" . base_path() . "/storage/framework\" 2>/dev/null || true\n"
+            . "else\n"
+            . "  echo \"未检测到 Web 用户（www/www-data/nginx/apache），跳过文件属主修复\"\n"
+            . "fi\n\n";
     }
 
     /**
@@ -766,6 +788,9 @@ class ServiceManager
             'timezone' => (string) $this->configItem('timezone', 'Asia/Shanghai'),
             // AI 透传扩展回调 CmsPro 的基础地址（Go 决策/日志回调用），数据库未配置时回退 app.url
             'cmspro_base_url' => (string) $this->configItem('cmspro_base_url', config('app.url', 'http://www.cmspro.com')),
+            // Linux 任务命令降权执行用户（Go 端 run_as_user）：空 = 自动探测 www/www-data/nginx/apache；
+            // 显式填 "root" 或 "-" 可关闭降权。修复以 root 运行任务导致日志/缓存文件属主为 root 的问题
+            'run_as_user' => (string) $this->configItem('run_as_user', ''),
         ];
 
         // MCP 服务配置段（凭据 + 访问控制），由 McpService 组装；装配失败不阻断主配置写入
@@ -806,6 +831,16 @@ class ServiceManager
     protected function authToken(): string
     {
         return (string) $this->configItem('auth_token', '');
+    }
+
+    /**
+     * 重置配置项实例缓存。
+     * 外部（如设置接口）直接写库后调用，确保同请求内后续 syncConfig 读取到最新值，
+     * 避免单例缓存在长生命周期请求（Octane 等）下返回旧配置。
+     */
+    public function forgetConfigCache(): void
+    {
+        $this->configCache = null;
     }
 
     /**

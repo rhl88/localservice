@@ -19,6 +19,11 @@ type Config struct {
 	OpenAPIKey       string `json:"open_api_key"`
 	Timezone         string `json:"timezone"`
 	CmsproBaseURL    string `json:"cmspro_base_url"`
+	// RunAsUser Linux 下任务命令降权执行的用户名。
+	// 空 = 自动探测（依次尝试 www / www-data / nginx / apache 中存在的用户）；
+	// 显式填 "root" 或 "-" 可关闭降权（任务保持以 root 执行）。
+	// 仅在 Go 服务以 root 运行时生效；Windows 不生效。
+	RunAsUser string `json:"run_as_user"`
 	// MCP MCP 服务配置（由 PHP 后台维护并随本文件下发，Go 侧只读使用）
 	MCP *MCPConfig `json:"mcp,omitempty"`
 }
