@@ -2,7 +2,7 @@
     "id": "cmspro.localservice",
     "name": "本地服务",
     "description": "CmsPro 本地系统服务，提供浏览器自动化、进程管理、文件操作等系统级能力",
-    "version": "1.4.0",
+    "version": "1.4.1",
     "author": "CmsPro",
     "require": {
         "php": ">=8.1",
@@ -28,46 +28,53 @@
                     "order": 1
                 },
                 {
+                    "title": "命令终端",
+                    "icon": "fa fa-terminal",
+                    "path": "/admin/cmspro/localservice/terminal",
+                    "code": "admin_cmspro_localservice_terminal",
+                    "order": 2
+                },
+                {
                     "title": "任务记录",
                     "icon": "fa fa-tasks",
                     "path": "/admin/cmspro/localservice/tasks",
                     "code": "admin_cmspro_localservice_tasks",
-                    "order": 2
+                    "order": 3
                 },
                 {
                     "title": "日志查看",
                     "icon": "fa fa-file-text-o",
                     "path": "/admin/cmspro/localservice/logs",
                     "code": "admin_cmspro_localservice_logs",
-                    "order": 3
+                    "order": 4
                 },
                 {
                     "title": "拓展管理",
                     "icon": "fa fa-cubes",
                     "path": "/admin/cmspro/localservice/extensions",
                     "code": "admin_cmspro_localservice_extensions",
-                    "order": 4
+                    "order": 5
                 },
                 {
                     "title": "指令管理",
                     "icon": "fa fa-code",
                     "path": "/admin/cmspro/localservice/scripts",
                     "code": "admin_cmspro_localservice_scripts",
-                    "order": 5
+                    "order": 6
                 },
                 {
                     "title": "基本配置",
                     "icon": "fa fa-cog",
                     "path": "/admin/cmspro/localservice/settings",
                     "code": "admin_cmspro_localservice_settings",
-                    "order": 6
+                    "order": 7
                 },
                 {
                     "title": "MCP 服务",
                     "icon": "fa fa-plug",
                     "path": "/admin/cmspro/localservice/mcp",
                     "code": "admin_cmspro_localservice_mcp",
-                    "order": 7
+                    "order": 8
                 }
             ]
         }

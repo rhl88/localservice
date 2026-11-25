@@ -75,6 +75,7 @@ php artisan app:install cmspro.localservice
 | 菜单 | 路径 | 验证要点 |
 |------|------|----------|
 | 仪表盘 | `/admin/cmspro/localservice/dashboard` | 服务状态（真实版本号）、任务统计、有新版本时显示「更新」按钮 |
+| 命令终端 | `/admin/cmspro/localservice/terminal` | 终端风格执行当前服务所在系统命令：命令回显与输出、↑/↓ 历史、Ctrl+L 清屏、超时可调（30-300 秒）、cd 内置切换会话目录 |
 | 任务记录 | `/admin/cmspro/localservice/tasks` | 任务列表（按 app_id 过滤） |
 | 日志查看 | `/admin/cmspro/localservice/logs` | 日志列表（按 level 过滤） |
 | 拓展管理 | `/admin/cmspro/localservice/extensions` | 拓展列表、配置、测试 |
@@ -82,6 +83,8 @@ php artisan app:install cmspro.localservice
 | 基本配置 | `/admin/cmspro/localservice/settings` | Tab 布局：基本配置（端口、Token、日志级别、日志保留天数、时区）、开放 API、服务命令 |
 
 > **设置页 Tab 结构**：「基本配置」Tab 含保存设置与生成安装/卸载脚本入口；「开放 API」Tab 含启用开关与密钥管理；「服务命令」Tab 展示当前环境检测信息（运行平台、服务名、PHP 运行用户、exec/shell_exec 是否可用、脚本目录）与平台对应的手动管理命令（Windows 为 `sc` 命令，Linux 为 `systemctl` 命令及 PHP 用户 sudo 免密授权一次性配置），每条命令带一键复制按钮——适用于 PHP 禁用 `exec/shell_exec`（宝塔等面板常见）或运行用户权限不足、后台启停按钮无法直接执行的场景，命令内容与后端 `runServiceCommand()` 降级提示保持一致。
+
+> **命令终端说明**：「命令终端」在本地服务所在系统上执行命令。执行链路优先经本地 Go 服务的 `system.exec` 任务（Windows `cmd /C`、Linux `sh -c`，Windows 输出自动 GBK→UTF-8，不受 PHP disable_functions 限制）；本地服务离线时自动降级为 PHP `exec/shell_exec` 直接执行（两函数均被禁用时提示先启动本地服务）。`cd` 为内置命令（支持相对路径与 Linux `~`），由服务端解析目录并维护会话工作目录——shell 每次执行均为独立进程，普通命令在投递前会自动包装 cd 前缀；交互式程序（vim/top 等）不可用；单次执行超时 30-300 秒可调；`clear`/`cls` 清屏、`help` 内置帮助；每次执行写入 Laravel 审计日志（命令、目录、退出码、执行通道、管理员 ID）。命令以本地服务运行身份直接作用于服务器，请谨慎操作高危命令。
 
 ### 3.3 服务状态验证
 
@@ -218,3 +221,4 @@ CmsproLocalservice/
 | 1.2.6 | 2026-10-14 | 修复 Linux 在线更新报「停止服务失败：经本地服务执行停止命令失败：本地服务不可用： cURL error 52」而中止更新的问题：降级停止经 Go 执行 `systemctl stop` 停止 Go 服务自身，进程被 systemd SIGTERM 终止时 HTTP 响应必然中断（cURL error 52），此前被误判为停止失败——实际服务已停止、延迟启动已布置；现响应中断时以「服务已下线」短超时轮询（`waitServiceOffline()`，窗口小于延迟启动 10 秒等待期）判定停止成功，仅在下线确认失败时报错；响应正常时补查 systemctl 退出码（unit 不存在等报错提前失败并给出原始输出），Windows 分支行为不变 |
 | 1.2.7 | 2026-10-14 | 修复 Linux 在线更新报「新版本启动失败，已回滚旧版本」的问题（journal 无任何 start 记录实证延迟启动从未执行）：延迟启动此前用 `nohup bash delayed-start.sh &` 布置，该后台进程是 Go 服务的子进程、归属服务 cgroup，紧随其后的 `systemctl stop` 默认 `KillMode=control-group` 将其连带 SIGTERM 清理——延迟启动静默失效，新版本永不拉起，verify 5 轮后误回滚；现 Linux 改用 `systemd-run` 一次性 transient timer 布置延迟启动（timer 由 PID 1 管理，不在服务 cgroup 内，不受停止清理影响），Windows 仍用 `delayed-start.bat`（`createDelayedStartScript()` 清理为仅 Windows 逻辑），并已在 WSL/deepin25 实测 systemd-run 延迟启动链路可用 |
 | 1.2.8 | 2026-10-14 | 修复 v1.2.7 的 systemd-run 精度参数误用：`--accuracy=1s` 不是 systemd-run 的有效选项（WSL 实测报 `unrecognized option`、退出码 125），导致「布置延迟启动进程失败：success」中止更新；改用 `--timer-property=AccuracySec=1s` 指定触发精度（实测 5 秒 timer 精确触发），同时修复布置失败时错误信息被 message（success）掩盖的问题——命令层面失败现给出「退出码 + 原始输出」，便于快速定位 |
+| 1.4.1 | 2026-11-25 | 新增「命令终端」菜单（紧跟仪表盘）：终端风格页面在本地服务所在系统上执行命令。执行优先经 Go 服务 `system.exec` 任务（不受 PHP disable_functions 限制），服务离线降级 PHP `exec/shell_exec`；`cd` 为内置命令维护会话工作目录，普通命令自动包装 cd 前缀；新增 `GET /terminal/info` 与 `POST /terminal/exec` 接口（超时 1-300 秒）；前端支持命令历史（↑/↓）、Ctrl+L 清屏、Ctrl+C 放弃输入、clear/cls/help 内置命令、超时切换与服务离线提示；每次执行写入审计日志；新增 `TerminalApiTest` 12 用例 48 断言 |

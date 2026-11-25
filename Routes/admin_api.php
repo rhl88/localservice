@@ -7,6 +7,7 @@ use App\Apps\CmsproLocalservice\Controllers\Admin\Api\ScriptApiController;
 use App\Apps\CmsproLocalservice\Controllers\Admin\Api\ServiceApiController;
 use App\Apps\CmsproLocalservice\Controllers\Admin\Api\SettingApiController;
 use App\Apps\CmsproLocalservice\Controllers\Admin\Api\TaskApiController;
+use App\Apps\CmsproLocalservice\Controllers\Admin\Api\TerminalApiController;
 use Illuminate\Support\Facades\Route;
 
 // 服务控制
@@ -53,6 +54,12 @@ Route::post('/extensions/{name}/install', [ExtensionApiController::class, 'insta
 Route::post('/extensions/{name}/install-by-command', [ExtensionApiController::class, 'installByCommand']);
 Route::get('/extensions/{name}/default-install-command', [ExtensionApiController::class, 'getDefaultInstallCommand']);
 Route::get('/extensions/{name}/install-task/{taskId}', [ExtensionApiController::class, 'getInstallTaskResult']);
+
+// 命令终端（在本地服务所在系统上执行命令）
+Route::prefix('terminal')->controller(TerminalApiController::class)->group(function () {
+    Route::get('info', 'info');
+    Route::post('exec', 'exec');
+});
 
 // 指令库
 Route::prefix('scripts')->controller(ScriptApiController::class)->group(function () {

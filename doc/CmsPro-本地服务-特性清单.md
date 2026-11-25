@@ -1,7 +1,7 @@
 # CmsPro-本地服务-特性清单
 
-> 版本：1.4.0 | 更新日期：2026-10-29
-> 应用版本：1.4.0 | 应用 ID：cmspro.localservice
+> 版本：1.4.1 | 更新日期：2026-11-25
+> 应用版本：1.4.1 | 应用 ID：cmspro.localservice
 
 ---
 
@@ -28,7 +28,7 @@
 
 | 终端 | 路由前缀 | 中间件 | 说明 |
 |------|----------|--------|------|
-| 后台管理 | `/admin/cmspro/localservice` | `web`, `auth:admin` | 仪表盘、任务、日志、拓展、指令、配置、MCP 服务 |
+| 后台管理 | `/admin/cmspro/localservice` | `web`, `auth:admin` | 仪表盘、命令终端、任务、日志、拓展、指令、配置、MCP 服务 |
 | 后台 API | `/api/admin/cmspro/localservice` | `web`, `auth:admin` | 后台管理接口（含 `/mcp/*` MCP 管理端点） |
 
 **实现位置**：`ServiceProvider::registerRoutes()`
@@ -123,6 +123,7 @@
 | 拓展管理 | `Views/Admin/extensions/index.blade.php` | 独立完整 HTML 页面 |
 | 指令管理 | `Views/Admin/scripts/index.blade.php` | 独立完整 HTML 页面 |
 | 基本配置 | `Views/Admin/settings/index.blade.php` | 独立完整 HTML 页面 |
+| 命令终端 | `Views/Admin/terminal/index.blade.php` | 独立完整 HTML 页面（终端风格 UI） |
 
 **实现位置**：`Views/` 目录
 
@@ -134,11 +135,13 @@
 |------|------|------|
 | 后台 | 本地服务（父） | - |
 | 后台 | ├ 仪表盘 | `/admin/cmspro/localservice/dashboard` |
+| 后台 | ├ 命令终端 | `/admin/cmspro/localservice/terminal` |
 | 后台 | ├ 任务记录 | `/admin/cmspro/localservice/tasks` |
 | 后台 | ├ 日志查看 | `/admin/cmspro/localservice/logs` |
 | 后台 | ├ 拓展管理 | `/admin/cmspro/localservice/extensions` |
 | 后台 | ├ 指令管理 | `/admin/cmspro/localservice/scripts` |
-| 后台 | └ 基本配置 | `/admin/cmspro/localservice/settings` |
+| 后台 | ├ 基本配置 | `/admin/cmspro/localservice/settings` |
+| 后台 | └ MCP 服务 | `/admin/cmspro/localservice/mcp` |
 
 **实现位置**：`manifest.json` `menus`
 
@@ -158,3 +161,4 @@
 | 1.1.7 | 2026-09-20 | 透传兼容性补齐：① 零输出判定——上游 200 后未产出实质内容 chunk（content/reasoning/tool_calls/finish_reason 均无）即关闭判 `failed` 可换号重试，首个实质 chunk 前数据行仅缓冲不输出；② SSE 非标准字段过滤——剔除顶层 `provider`/`native_finish_reason`/`service_tier` 与 choices 内 `native_finish_reason`（对齐 PHP 通道 sanitizeChunk），干净行原始字节透传；③ 错误 chunk 兼容格式——错误 data 行同时携带 `choices`（空 delta + finish_reason stop，对齐 PHP formatSseError）；④ 决策请求 `body` 以原始字节上送、应用侧对象模式解码保真嵌套空对象（契约说明补充）；基于应用 v1.1.7 |
 | 1.1.8 | 2026-09-20 | 429 无感切换对齐 PHP 通道：① 换号重试前每次失败尝试同步回调 `log-callback`，应用侧即时归因（429 冷却/401 禁用/402 池级冷却/出口失败计数），后续请求不再撞刚失败的账号/出口；② 429 重试前固定喘息 1s（分钟级限流窗口内立即重试必然再撞）；③ 429 错误消息语义化注解（TPM/RPM 归类 + Key 冷却恢复预期 + 扩充 Key 池/分流建议，对齐 PHP annotateRateLimitMessage）；基于应用 v1.1.8 |
 | 1.4.0 | 2026-10-29 | 桌面小工具接入（配合 WebOS 2.1.106 一期）：① `manifest.json` 新增 `widgets` 声明「本地服务状态」小工具（`id=service-status`、`icon=fa fa-server`、`entry=/api/admin/cmspro/localservice/widget/status`、`refresh=60` 秒）；② `Routes/admin_api.php` 新增只读路由 `GET /widget/status`（紧随 `/service/restart` 之后，沿用后台 API 认证组）；③ `ServiceApiController::widgetStatus()` 输出小工具数据契约——`status` 按在线/离线但二进制存在/二进制缺失映射 `running/stopped/warning`，`value` 为服务版本，`items` 为端口、累计任务、成功率（成功率无任务时为 `—`），`updated_at` 固定 `Y-m-d H:i:s`；④ 新增 `Tests/Feature/WidgetStatusTest` 3 用例 14 断言（三态映射、指标与时间格式、鉴权） |
+| 1.4.1 | 2026-11-25 | 新增「命令终端」：① `manifest.json` 菜单组新增「命令终端」子菜单（`/admin/cmspro/localservice/terminal`，紧跟仪表盘）；② 新增 `TerminalService`——命令经本地 Go 服务 `system.exec` 任务执行（Windows `cmd /C` / Linux `sh -c`，GBK 自动转 UTF-8，不受 PHP disable_functions 限制），Go 离线自动降级 PHP `exec/shell_exec`（均被禁用时返回明确提示）；`cd` 为内置命令（子 shell 内 cd 无法持久），直接解析目录并回传会话 cwd，其余命令进入 shell 前包装 cd 前缀保证在会话目录执行；每次执行写入 Laravel 审计日志（命令/目录/退出码/执行通道/管理员）；③ 新增接口 `GET /terminal/info`（平台、shell、主机名、初始目录、服务在线状态、超时上限）与 `POST /terminal/exec`（超时 1-300 秒可调，接口层拒绝越界）；④ 新增终端视图（黑底等宽终端 UI：命令回显、输出与退出码、↑/↓ 历史命令、Ctrl+L 清屏、Ctrl+C 放弃输入、clear/cls/help 内置命令、超时切换、服务离线提示、高危操作警示）；⑤ 新增 `Tests/Feature/TerminalApiTest` 12 用例 48 断言（鉴权、info 契约、Go 执行与错误透传、cwd 包装、PHP 降级、内置 cd、参数校验） |
