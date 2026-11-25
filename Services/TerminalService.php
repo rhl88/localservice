@@ -76,6 +76,25 @@ class TerminalService
      */
     public function exec(string $command, string $cwd = '', int $timeout = 30): array
     {
+        try {
+            return $this->doExec($command, $cwd, $timeout);
+        } catch (\Throwable $e) {
+            // 未知异常不裸奔：记录上下文，返回可读消息
+            Log::error('命令终端执行异常', [
+                'command' => $command,
+                'cwd' => $cwd,
+                'error' => $e->getMessage(),
+                'file' => $e->getFile() . ':' . $e->getLine(),
+            ]);
+            return ['code' => 500, 'message' => '命令执行异常: ' . $e->getMessage()];
+        }
+    }
+
+    /**
+     * 执行实现（exec 的异常防护包装体）。
+     */
+    protected function doExec(string $command, string $cwd = '', int $timeout = 30): array
+    {
         $command = trim($command);
         if ($command === '') {
             return ['code' => 422, 'message' => '命令不能为空'];

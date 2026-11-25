@@ -58,6 +58,33 @@ class TerminalApiController
      */
     public function stream(Request $request)
     {
+        try {
+            return $this->doStream($request);
+        } catch (\Throwable $e) {
+            // 未知异常不裸奔 500：记录完整上下文，返回可读消息供前端展示与定位
+            Log::error('命令终端流式执行异常', [
+                'command' => (string) $request->input('command'),
+                'cwd' => (string) $request->input('cwd', ''),
+                'error' => $e->getMessage(),
+                'file' => $e->getFile() . ':' . $e->getLine(),
+            ]);
+            return ApiResponse::error(500, '命令终端执行异常: ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * 流式执行一条命令（SSE），输出逐行实时推送。
+     *
+     * 事件契约（data: {...}）：
+     *   {"type":"line","text":"..."}              每行输出
+     *   {"type":"done","exit_code":N,"cwd":".."}  结束（cwd 仅内置 cd 时变更）
+     *   {"type":"error","text":"..."}             执行异常
+     *
+     * 执行链路：Go 在线时代理其 /api/exec/stream（SSE 直通）；
+     * Go 离线降级 PHP proc_open 流式执行；proc_open 被禁时返回 JSON 503（前端降级同步接口）。
+     */
+    protected function doStream(Request $request)
+    {
         $validator = validator($request->all(), [
             'command' => 'required|string|max:2000',
             'cwd' => 'nullable|string|max:1000',
@@ -102,16 +129,22 @@ class TerminalApiController
 
         return $this->sseResponse(function () use ($task, $online, $timeout) {
             $push = fn (array $payload) => $this->ssePush($payload);
-            $streamed = false;
+            try {
+                $streamed = false;
 
-            // 优先经本地 Go 服务流式执行
-            if ($online) {
-                $streamed = $this->proxyGoStream($task, $timeout, $push);
-            }
+                // 优先经本地 Go 服务流式执行
+                if ($online) {
+                    $streamed = $this->proxyGoStream($task, $timeout, $push);
+                }
 
-            // Go 不可达时降级 PHP proc_open 流式执行
-            if (!$streamed) {
-                $this->phpStream($task, $timeout, $push);
+                // Go 不可达时降级 PHP proc_open 流式执行
+                if (!$streamed) {
+                    $this->phpStream($task, $timeout, $push);
+                }
+            } catch (\Throwable $e) {
+                // SSE 已开始，状态码不可变更：以 error 事件告知前端
+                Log::error('命令终端流式执行中断', ['error' => $e->getMessage(), 'file' => $e->getFile() . ':' . $e->getLine()]);
+                $push(['type' => 'error', 'text' => '执行中断: ' . $e->getMessage()]);
             }
         });
     }
