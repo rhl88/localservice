@@ -196,8 +196,9 @@ class LocalServiceClient
 
     /**
      * Go 服务基础 URL。
+     * （public：命令终端流式代理需要直接访问端点）
      */
-    protected function baseUrl(): string
+    public function baseUrl(): string
     {
         $port = $this->configItem('port', 9501);
         return 'http://127.0.0.1:' . $port;
@@ -205,8 +206,9 @@ class LocalServiceClient
 
     /**
      * 认证 Token（从 config_items 读取）。
+     * （public：命令终端流式代理需要携带认证头）
      */
-    protected function authToken(): string
+    public function authToken(): string
     {
         return (string) $this->configItem('auth_token', '');
     }

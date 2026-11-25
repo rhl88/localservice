@@ -59,6 +59,7 @@ Route::get('/extensions/{name}/install-task/{taskId}', [ExtensionApiController::
 Route::prefix('terminal')->controller(TerminalApiController::class)->group(function () {
     Route::get('info', 'info');
     Route::post('exec', 'exec');
+    Route::post('stream', 'stream');
 });
 
 // 指令库

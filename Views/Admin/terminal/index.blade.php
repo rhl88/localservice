@@ -71,6 +71,7 @@
 layui.use(['layer', 'jquery'], function(){
     var layer = layui.layer, $ = layui.jquery;
     var API = '/api/admin/cmspro/localservice/terminal';
+    var CSRF = '{{ csrf_token() }}';
 
     var state = {
         cwd: '',
@@ -81,6 +82,7 @@ layui.use(['layer', 'jquery'], function(){
         history: [],
         historyIndex: -1,
         running: false,
+        controller: null,      // 流式执行的 AbortController（Ctrl+C 中断）
         welcomePrinted: false
     };
 
@@ -204,7 +206,7 @@ layui.use(['layer', 'jquery'], function(){
             '<span class="t-muted">Shell: ' + escapeHtml(info.shell) + '  |  连接方式: ' + (info.service_online ? '本地服务 (Go)' : 'PHP 降级执行') + '</span>',
             '<span class="t-warn">注意: 命令以本地服务运行身份直接作用于服务器，请谨慎操作删除/格式化等高危命令</span>',
             '<span class="t-muted">说明: cd 为内置命令（支持相对路径' + (info.platform === 'linux' ? '与 ~' : '') + '）；每次执行为独立进程，交互式程序（vim/top 等）不可用；超时时间可在右上角调整</span>',
-            '<span class="t-muted">快捷键: ↑/↓ 历史命令  |  Ctrl+L 清屏  |  Ctrl+C 放弃当前输入</span>',
+            '<span class="t-muted">快捷键: ↑/↓ 历史命令  |  Ctrl+L 清屏  |  Ctrl+C 中断执行/放弃输入</span>',
             '<span class="t-muted">输入 help 查看内置说明，clear 清屏</span>'
         ];
         lines.forEach(function (l) { appendLine(l); });
@@ -274,7 +276,7 @@ layui.use(['layer', 'jquery'], function(){
                 '<span class="t-stdout">  clear / cls    清屏（快捷键 Ctrl+L）</span>',
                 '<span class="t-stdout">  help           显示本帮助</span>',
                 '<span class="t-stdout">  cd &lt;目录&gt;      切换会话工作目录（内置处理，支持相对路径）</span>',
-                '<span class="t-info">其余命令经本地服务在服务器 shell（' + escapeHtml(state.platform === 'windows' ? 'cmd.exe' : 'sh') + '）中执行，输出与退出码实时回显</span>'
+                '<span class="t-info">其余命令经本地服务在服务器 shell（' + escapeHtml(state.platform === 'windows' ? 'cmd.exe' : 'sh') + '）中实时执行，输出逐行推送</span>'
             ];
             helpLines.forEach(function (l) { appendLine(l); });
             appendLine('<span>&nbsp;</span>');
@@ -288,23 +290,111 @@ layui.use(['layer', 'jquery'], function(){
         state.historyIndex = state.history.length;
 
         state.running = true;
-        disableInput('执行中...');
-        appendLine('<span class="t-muted">执行中...</span>');
+        disableInput('执行中 (Ctrl+C 可中断)...');
 
+        runStream(trimmed);
+    }
+
+    function finishRun() {
+        state.running = false;
+        state.controller = null;
+        appendLine('<span>&nbsp;</span>');
+        enableInput();
+    }
+
+    // 流式执行：优先走 SSE 实时通道，不可用时降级同步接口
+    function runStream(cmd) {
+        state.controller = new AbortController();
+        fetch(API + '/stream', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': CSRF },
+            body: JSON.stringify({
+                command: cmd,
+                cwd: state.cwd,
+                timeout: parseInt($('#tTimeout').val(), 10) || 30
+            }),
+            signal: state.controller.signal
+        }).then(function (res) {
+            var ct = res.headers.get('Content-Type') || '';
+            if (!res.ok || ct.indexOf('text/event-stream') === -1) {
+                return res.json().catch(function () { return { message: '流式执行失败' }; }).then(function (j) {
+                    throw { fallback: true, message: (j && j.message) || '' };
+                });
+            }
+            return readSSE(res, function (ev) {
+                if (ev.type === 'line') {
+                    appendLine('<span class="t-stdout">' + escapeHtml(ev.text || '') + '</span>');
+                } else if (ev.type === 'error') {
+                    appendLine('<span class="t-stderr-note">' + escapeHtml(ev.text || '执行异常') + '</span>');
+                } else if (ev.type === 'done') {
+                    if (ev.cwd) updateCwd(ev.cwd);
+                    printExit(ev.exit_code);
+                }
+            });
+        }).then(function () {
+            finishRun();
+        }).catch(function (e) {
+            if (e && e.name === 'AbortError') {
+                appendLine('<span class="t-muted">^C 已中断</span>');
+                finishRun();
+                return;
+            }
+            if (e && e.fallback) {
+                runSync(cmd, e.message);
+                return;
+            }
+            appendLine('<span class="t-stderr-note">' + escapeHtml((e && e.message) || '请求失败') + '</span>');
+            finishRun();
+        });
+    }
+
+    // 解析 SSE 流（按空行分割事件，data: 行承载 JSON）
+    function readSSE(res, onEvent) {
+        var reader = res.body.getReader();
+        var decoder = new TextDecoder('utf-8');
+        var buf = '';
+        function step() {
+            return reader.read().then(function (r) {
+                if (r.done) return;
+                buf += decoder.decode(r.value, { stream: true });
+                var parts = buf.split('\n\n');
+                buf = parts.pop();
+                parts.forEach(function (raw) {
+                    var data = '';
+                    raw.split('\n').forEach(function (ln) {
+                        if (ln.indexOf('data: ') === 0) data += ln.substring(6);
+                    });
+                    if (!data) return;
+                    try { onEvent(JSON.parse(data)); } catch (err) {}
+                });
+                return step();
+            });
+        }
+        return step();
+    }
+
+    function printExit(code) {
+        if (parseInt(code, 10) !== 0) {
+            appendLine('<span class="t-exit-fail">[退出码: ' + code + ']</span>');
+        } else {
+            appendLine('<span class="t-muted">[完成]</span>');
+        }
+    }
+
+    // 同步执行（流式通道不可用时的降级路径）
+    function runSync(cmd, notice) {
+        if (notice) appendLine('<span class="t-warn">' + escapeHtml(notice) + '</span>');
         $.ajax({
             url: API + '/exec',
             type: 'POST',
             dataType: 'json',
             contentType: 'application/json',
             data: JSON.stringify({
-                command: trimmed,
+                command: cmd,
                 cwd: state.cwd,
                 timeout: parseInt($('#tTimeout').val(), 10) || 30
             }),
             success: function(res) {
-                state.running = false;
-                // 移除「执行中...」占位行
-                $output.children().last().remove();
                 if (res.code === 0) {
                     var data = res.data || {};
                     updateCwd(data.cwd);
@@ -312,20 +402,15 @@ layui.use(['layer', 'jquery'], function(){
                 } else {
                     appendLine('<span class="t-stderr-note">' + escapeHtml(res.message || '执行失败') + '</span>');
                 }
-                appendLine('<span>&nbsp;</span>');
-                enableInput();
             },
             error: function(xhr) {
-                state.running = false;
-                $output.children().last().remove();
                 var msg = '请求失败';
                 if (xhr && xhr.responseJSON && xhr.responseJSON.message) {
                     msg = xhr.responseJSON.message;
                 }
                 appendLine('<span class="t-stderr-note">' + escapeHtml(msg) + '</span>');
-                appendLine('<span>&nbsp;</span>');
-                enableInput();
-            }
+            },
+            complete: function() { finishRun(); }
         });
     }
 
@@ -345,7 +430,11 @@ layui.use(['layer', 'jquery'], function(){
             $output.empty();
         } else if (e.ctrlKey && (e.key === 'c' || e.key === 'C')) {
             e.preventDefault();
-            if (state.running) return;
+            // 执行中：中断当前命令；空闲：放弃当前输入
+            if (state.running && state.controller) {
+                state.controller.abort();
+                return;
+            }
             var cur = $('#tInput').val();
             echoCommand(cur + '^C');
             $('#tInput').val('');

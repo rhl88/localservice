@@ -263,4 +263,86 @@ class TerminalApiTest extends LocalserviceTestCase
         $ascii = "Microsoft Windows [Version 10.0.19045]\r\nC:\\Windows\\system32>";
         $this->assertSame($ascii, $fix($ascii));
     }
+
+    public function test_stream_requires_admin_login(): void
+    {
+        $this->postJson('/api/admin/cmspro/localservice/terminal/stream', ['command' => 'echo hi'])
+            ->assertStatus(401);
+    }
+
+    public function test_stream_validates_params(): void
+    {
+        $this->actingAdmin();
+
+        // 空命令
+        $this->postJson('/api/admin/cmspro/localservice/terminal/stream', ['command' => ''])
+            ->assertOk()
+            ->assertJsonPath('code', 422);
+
+        // 超时越界
+        $this->postJson('/api/admin/cmspro/localservice/terminal/stream', [
+            'command' => 'echo hi',
+            'timeout' => 999,
+        ])->assertOk()->assertJsonPath('code', 422);
+    }
+
+    public function test_stream_builtin_cd_returns_sse_done(): void
+    {
+        $this->actingAdmin();
+
+        Http::fake(function () {
+            throw new ConnectionException('connection refused');
+        });
+
+        $target = realpath(sys_get_temp_dir());
+
+        $response = $this->post('/api/admin/cmspro/localservice/terminal/stream', [
+            'command' => 'cd ' . $target,
+            'cwd' => '',
+        ]);
+
+        // SSE 响应头（回调会清空输出缓冲层，响应体经浏览器流式读取，此处验证头与响应类型）
+        $response->assertOk();
+        $this->assertStringContainsString('text/event-stream', (string) $response->headers->get('Content-Type'));
+        $this->assertInstanceOf(\Symfony\Component\HttpFoundation\StreamedResponse::class, $response->baseResponse);
+
+        // cd 解析逻辑（done 事件携带新 cwd）由内置 cd 用例覆盖，此处直接验证服务层结果
+        $result = app(TerminalService::class)->exec('cd ' . $target, '');
+        $this->assertSame(0, $result['data']['exit_code']);
+        $this->assertSame($target, $result['data']['cwd']);
+    }
+
+    public function test_stream_falls_back_to_php_proc_open_when_service_offline(): void
+    {
+        if (!function_exists('proc_open')) {
+            $this->markTestSkipped('PHP 环境禁用 proc_open，无法验证流式降级');
+        }
+
+        // 本地服务离线（Go 不可达）→ 降级 PHP proc_open 流式执行。
+        // 直接驱动 phpStream 事件流验证（HTTP 层的响应缓冲清空会破坏测试框架的响应捕获）
+        Http::fake(function () {
+            throw new ConnectionException('connection refused');
+        });
+
+        $controller = app(\App\Apps\CmsproLocalservice\Controllers\Admin\Api\TerminalApiController::class);
+        $service = app(TerminalService::class);
+        $task = $service->prepareStreamTask('echo stream-fallback-ok', '', 10);
+
+        $this->assertFalse($service->isServiceOnline());
+
+        $events = [];
+        $method = new \ReflectionMethod($controller, 'phpStream');
+        $method->setAccessible(true);
+        $method->invoke($controller, $task, 10, function (array $payload) use (&$events) {
+            $events[] = $payload;
+        });
+
+        $lines = array_filter($events, fn ($e) => $e['type'] === 'line');
+        $allText = implode("\n", array_column($lines, 'text'));
+        $this->assertStringContainsString('stream-fallback-ok', $allText);
+
+        $done = array_values(array_filter($events, fn ($e) => $e['type'] === 'done'));
+        $this->assertCount(1, $done);
+        $this->assertSame(0, $done[0]['exit_code']);
+    }
 }

@@ -90,28 +90,12 @@ class TerminalService
             return $this->execBuiltinCd($m[2] ?? '', $cwd, $isWindows);
         }
 
-        // 其余命令包装 cd 前缀，保证在会话目录下执行
-        $wrapped = $this->wrapCwd($command, $cwd, $isWindows);
+        // 组装任务（Windows bat / Linux command）
+        $task = $this->prepareTask($command, $cwd, $timeout);
 
         $startedAt = microtime(true);
 
-        // Windows 经临时 bat 脚本执行：Go 的 cmd /C 参数转义会把命令内引号变为 \"，
-        // cmd 解析错乱后报「文件名、目录名或卷标语法不正确」（cd 路径引号场景必现），
-        // 故投递 system.script（bat 文件）规避参数转义；Linux 无此问题，保持 system.exec
-        if ($isWindows) {
-            $script = "@echo off\r\n";
-            if ($cwd !== '') {
-                $script .= 'cd /d "' . $cwd . '"' . "\r\n";
-            }
-            $script .= $command . "\r\n";
-            $taskType = 'system.script';
-            $taskParams = ['script' => $script, 'type' => 'bat', 'timeout' => $timeout];
-        } else {
-            $taskType = 'system.exec';
-            $taskParams = ['command' => $wrapped, 'timeout' => $timeout];
-        }
-
-        $result = $this->execViaService($taskType, $taskParams, $timeout);
+        $result = $this->execViaService($task['go_type'], $task['go_params'], $timeout);
 
         // Go 端业务错误（如任务执行失败）直接透传，不降级
         if ($result !== null && isset($result['error'])) {
@@ -122,7 +106,7 @@ class TerminalService
 
         // Go 服务不可用时降级 PHP 直接执行（best-effort，无超时控制）
         if ($result === null) {
-            $result = $this->execViaPhp($wrapped, $isWindows);
+            $result = $this->execViaPhp($task['command'], $task['is_windows']);
             $via = 'php';
         }
 
@@ -158,6 +142,104 @@ class TerminalService
                 'via' => $via,
             ],
         ];
+    }
+
+    /**
+     * 组装投递给 Go 服务的任务参数（同步 system.exec/script 与流式 /api/exec/stream 共用）。
+     *
+     * Windows 经临时 bat 脚本执行：Go 的 cmd /C 参数转义会把命令内引号变为 \"，
+     * cmd 解析错乱后报「文件名、目录名或卷标语法不正确」（cd 路径引号场景必现），
+     * 故投递 system.script（bat 文件）规避参数转义；Linux 无此问题，保持 system.exec。
+     *
+     * @return array{is_windows:bool, script:?string, command:string, cwd:string, go_type:string, go_params:array}
+     */
+    public function prepareTask(string $command, string $cwd, int $timeout): array
+    {
+        $cwd = $this->normalizeCwd($cwd);
+        $isWindows = $this->isWindows();
+
+        // 其余命令包装 cd 前缀，保证在会话目录下执行
+        $wrapped = $this->wrapCwd($command, $cwd, $isWindows);
+
+        if ($isWindows) {
+            $script = "@echo off\r\n";
+            if ($cwd !== '') {
+                $script .= 'cd /d "' . $cwd . '"' . "\r\n";
+            }
+            $script .= $command . "\r\n";
+            return [
+                'is_windows' => true,
+                'script' => $script,
+                'command' => $wrapped,
+                'cwd' => $cwd,
+                'go_type' => 'system.script',
+                'go_params' => ['script' => $script, 'type' => 'bat', 'timeout' => $timeout],
+            ];
+        }
+
+        return [
+            'is_windows' => false,
+            'script' => null,
+            'command' => $wrapped,
+            'cwd' => $cwd,
+            'go_type' => 'system.exec',
+            'go_params' => ['command' => $wrapped, 'timeout' => $timeout],
+        ];
+    }
+
+    /**
+     * 组装流式端点（/api/exec/stream）请求参数。
+     *
+     * @return array{script:?string, command:string, timeout:int}
+     */
+    public function prepareStreamTask(string $command, string $cwd, int $timeout): array
+    {
+        $task = $this->prepareTask($command, $cwd, $timeout);
+        return [
+            'script' => $task['script'],
+            'command' => $task['command'],
+            'timeout' => $timeout,
+        ];
+    }
+
+    /**
+     * 本地服务是否在线（短超时探测）。
+     */
+    public function isServiceOnline(): bool
+    {
+        return $this->client->isOnline(2);
+    }
+
+    /**
+     * 单行输出编码修复（流式降级通道逐行调用）。
+     */
+    public function fixOutputLine(string $line): string
+    {
+        return $this->fixGbkOutput(rtrim($line, "\r\n"));
+    }
+
+    /**
+     * 判断是否终端内置 cd 命令。
+     */
+    public function isBuiltinCd(string $command): bool
+    {
+        return (bool) preg_match('/^cd(\s+(.*))?$/is', trim($command));
+    }
+
+    /**
+     * Go 服务基础地址（流式代理用）。
+     */
+    public function goBaseUrl(): string
+    {
+        return $this->client->baseUrl();
+    }
+
+    /**
+     * Go 服务认证 Token（流式代理用）。
+     */
+    public function goAuthToken(): string
+    {
+        return $this->client->authToken();
     }
 
     /**

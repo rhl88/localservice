@@ -26,6 +26,8 @@ func NewServer(handlers *Handlers) *Server {
 	// 内部 API 路由（Bearer Token 认证）
 	mux.HandleFunc("/api/status", handlers.Status)
 	mux.HandleFunc("/api/task", handlers.CreateTask)
+	// 命令流式执行（SSE，后台命令终端实时回显用）
+	mux.HandleFunc("/api/exec/stream", handlers.ExecStream)
 	mux.HandleFunc("/api/tasks", handlers.ListTasks)
 	mux.HandleFunc("/api/logs", handlers.ListLogs)
 	mux.HandleFunc("/api/logs/clear", handlers.ClearLogs)
