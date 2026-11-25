@@ -214,6 +214,54 @@ class TerminalApiTest extends LocalserviceTestCase
         $this->assertNotSame('', $data['stdout']);
     }
 
+    public function test_builtin_cd_parent_directory_switches_up(): void
+    {
+        $this->actingAdmin();
+
+        Http::fake(function () {
+            throw new ConnectionException('connection refused');
+        });
+
+        // cd .. 必须切到上一级（回归：此前 ltrim($arg, './') 会把 '..' 的点剥光解析回原目录）
+        $parent = rtrim(realpath(sys_get_temp_dir()), '/\\');
+        $expected = rtrim(realpath(dirname($parent)), '/\\');
+
+        $response = $this->postJson('/api/admin/cmspro/localservice/terminal/exec', [
+            'command' => 'cd ..',
+            'cwd' => $parent,
+        ])->assertOk()->assertJsonPath('code', 0);
+
+        $data = $response->json('data');
+        $this->assertSame(0, $data['exit_code']);
+        $this->assertSame($expected, $data['cwd']);
+    }
+
+    public function test_builtin_cd_windows_drive_letter_switches_drive(): void
+    {
+        if (PHP_OS_FAMILY !== 'Windows') {
+            $this->markTestSkipped('盘符切换仅适用于 Windows');
+        }
+
+        $this->actingAdmin();
+
+        Http::fake(function () {
+            throw new ConnectionException('connection refused');
+        });
+
+        // 裸盘符 D: / 带路径盘符 / cd /d 开关均应切换会话目录
+        foreach (['C:', 'cd /d C:\\', 'C:\\Windows'] as $index => $cmd) {
+            $response = $this->postJson('/api/admin/cmspro/localservice/terminal/exec', [
+                'command' => $cmd,
+                'cwd' => '',
+            ])->assertOk()->assertJsonPath('code', 0);
+
+            $data = $response->json('data');
+            $this->assertSame(0, $data['exit_code'], "命令 [{$cmd}] 应回成功");
+            $this->assertSame('builtin', $data['via']);
+            $this->assertStringStartsWith('C:', $data['cwd'], "命令 [{$cmd}] 应切换到 C 盘");
+        }
+    }
+
     public function test_exec_validates_params(): void
     {
         $this->actingAdmin();

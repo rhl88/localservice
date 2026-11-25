@@ -84,7 +84,7 @@ php artisan app:install cmspro.localservice
 
 > **设置页 Tab 结构**：「基本配置」Tab 含保存设置与生成安装/卸载脚本入口；「开放 API」Tab 含启用开关与密钥管理；「服务命令」Tab 展示当前环境检测信息（运行平台、服务名、PHP 运行用户、exec/shell_exec 是否可用、脚本目录）与平台对应的手动管理命令（Windows 为 `sc` 命令，Linux 为 `systemctl` 命令及 PHP 用户 sudo 免密授权一次性配置），每条命令带一键复制按钮——适用于 PHP 禁用 `exec/shell_exec`（宝塔等面板常见）或运行用户权限不足、后台启停按钮无法直接执行的场景，命令内容与后端 `runServiceCommand()` 降级提示保持一致。
 
-> **命令终端说明**：「命令终端」在本地服务所在系统上执行命令，输出**实时逐行推送**（SSE 流式）。执行链路：本地服务在线时代理其流式端点 `/api/exec/stream`（Windows 整段写入临时 bat 经 cmd 执行——避开 `cmd /C` 参数转义对命令内引号的破坏；Linux 经 `sh -c`；stdout/stderr 合并逐行推送，Go 版本需 ≥1.2.1）；服务离线自动降级 PHP `proc_open` 流式执行（`proc_open` 被禁用时前端自动降级同步接口）；Windows 输出编码做两级修复（GBK 常规转码 + Go `utf8.Valid` 门控直通的启发式还原）。`cd` 为内置命令（支持相对路径与 Linux `~`），由服务端解析目录并维护会话工作目录；交互式程序（vim/top 等）不可用；单次执行超时 30-300 秒可调，Ctrl+C 可实时中断执行中的命令（前后端联动终止进程）；`clear`/`cls` 清屏、`help` 内置帮助；每次执行写入 Laravel 审计日志。命令以本地服务运行身份直接作用于服务器，请谨慎操作高危命令。
+> **命令终端说明**：「命令终端」在本地服务所在系统上执行命令，输出**实时逐行推送**（SSE 流式）。执行链路：本地服务在线时代理其流式端点 `/api/exec/stream`（Windows 整段写入临时 bat 经 cmd 执行——避开 `cmd /C` 参数转义对命令内引号的破坏；Linux 经 `sh -c`；stdout/stderr 合并逐行推送，Go 版本需 ≥1.2.1）；服务离线自动降级 PHP `proc_open` 流式执行（`proc_open` 被禁用时前端自动降级同步接口）；Windows 输出编码做两级修复（GBK 常规转码 + Go `utf8.Valid` 门控直通的启发式还原）。`cd` 为内置命令（支持相对路径与 Linux `~`，Windows 下支持 `cd /d <目录>` 与裸盘符切换 `D:` / `D:\dir`），由服务端解析目录并维护会话工作目录；交互式程序（vim/top 等）不可用；单次执行超时 30-300 秒可调，Ctrl+C 可实时中断执行中的命令（前后端联动终止进程）；`clear`/`cls` 清屏、`help` 内置帮助；每次执行写入 Laravel 审计日志。命令以本地服务运行身份直接作用于服务器，请谨慎操作高危命令。
 
 ### 3.3 服务状态验证
 

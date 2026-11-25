@@ -85,9 +85,10 @@ class TerminalService
         $cwd = $this->normalizeCwd($cwd);
         $isWindows = $this->isWindows();
 
-        // cd 为终端内置命令：直接解析目录并更新会话 cwd，不投递给 shell
-        if (preg_match('/^cd(\s+(.*))?$/is', $command, $m)) {
-            return $this->execBuiltinCd($m[2] ?? '', $cwd, $isWindows);
+        // cd 为终端内置命令（含 Windows 裸盘符切换）：直接解析目录并更新会话 cwd，不投递给 shell
+        if ($this->isBuiltinCd($command)) {
+            $arg = preg_match('/^cd(\s+(.*))?$/is', $command, $m) ? ($m[2] ?? '') : $command;
+            return $this->execBuiltinCd($arg, $cwd, $isWindows);
         }
 
         // 组装任务（Windows bat / Linux command）
@@ -219,11 +220,19 @@ class TerminalService
     }
 
     /**
-     * 判断是否终端内置 cd 命令。
+     * 判断是否终端内置 cd 命令（含 Windows 裸盘符 D: / D:\dir 切换）。
      */
     public function isBuiltinCd(string $command): bool
     {
-        return (bool) preg_match('/^cd(\s+(.*))?$/is', trim($command));
+        $command = trim($command);
+        if (preg_match('/^cd(\s+(.*))?$/is', $command)) {
+            return true;
+        }
+        // Windows: D: 或 D:\dir（注意排除 dir 命令等以盘符开头的普通单词）
+        if ($this->isWindows() && preg_match('/^[a-zA-Z]:(\\\\|\\/|$)/', $command)) {
+            return true;
+        }
+        return false;
     }
 
     /**
@@ -304,6 +313,9 @@ class TerminalService
 
     /**
      * 内置 cd 命令：解析目标目录并返回新会话 cwd。
+     * Windows 下额外支持：
+     *   - cd /d <目录>（剥除 /d 开关，PHP 侧切目录无盘符限制）
+     *   - 裸盘符 D: 与带路径盘符 D:\dir（等价切换目录，cmd 中 D: 只在子进程内生效）
      *
      * @return array{code:int, message:string, data:array{
      *     stdout:string, exit_code:int, cwd:string, duration_ms:int, via:string
@@ -316,10 +328,22 @@ class TerminalService
 
         $startedAt = microtime(true);
 
+        // cd /d <路径> → 剥除 /d 开关
+        if ($isWindows && preg_match('/^\/d\s+(.+)$/is', $arg, $m)) {
+            $arg = trim($m[1]);
+        }
+
         if ($arg === '' || $arg === '~') {
             // cd 无参数 / cd ~ → 回主目录
             $home = $this->homeDir();
             return $this->cdResult($home !== '' && is_dir($home) ? $home : $cwd, '', $startedAt);
+        }
+
+        // Windows: 裸盘符 D: 或带路径盘符 D:\dir → 切换盘符目录
+        if ($isWindows && preg_match('/^([a-zA-Z]):(\\\\.*|\\/.*|)$/i', $arg, $m)) {
+            $drive = strtoupper($m[1]) . ':';
+            $rest = trim($m[2]);
+            $arg = $rest === '' ? $drive . '\\' : $drive . $rest;
         }
 
         // Linux 支持 ~ 展开
@@ -328,8 +352,13 @@ class TerminalService
         }
 
         // 相对路径基于会话 cwd 解析
+        // 注意：仅剥离显式 './' / '.\' 前缀，不能剥 '..'（上一级引用，此前用 ltrim($arg, './')
+        // 会把 '..' 的点剥光导致 cd .. 解析回原目录）
         if (!$this->isAbsolutePath($arg, $isWindows) && $cwd !== '') {
-            $arg = rtrim($cwd, '/\\') . DIRECTORY_SEPARATOR . ltrim($arg, './');
+            if (str_starts_with($arg, './') || str_starts_with($arg, '.\\')) {
+                $arg = substr($arg, 2);
+            }
+            $arg = rtrim($cwd, '/\\') . DIRECTORY_SEPARATOR . $arg;
         }
 
         $resolved = realpath($arg);
