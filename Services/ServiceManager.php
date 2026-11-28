@@ -446,6 +446,31 @@ class ServiceManager
     }
 
     /**
+     * 检测 Go 响应是否为「不支持的任务类型」（Go 版本过旧，不含 system.exec_root 特权任务，需 ≥ 1.3.2）。
+     * 典型场景：PHP 应用先于 Go 二进制升级，exec_root 调用被旧版 Go 拒绝。
+     */
+    protected function isExecRootUnsupported(?array $res): bool
+    {
+        return str_contains((string) ($res['message'] ?? ''), '不支持的任务类型');
+    }
+
+    /**
+     * Go 不支持 system.exec_root 时的统一错误响应（错误码 50020）：
+     * 仪表盘更新失败提示会按此错误码渲染「安装脚本兜底升级」引导——
+     * 前往设置页重新生成安装脚本，以 root 执行脚本升级 Go 服务后，再发起更新/重启。
+     */
+    protected function execRootUnsupportedResponse(string $scene): array
+    {
+        return [
+            'code' => 50020,
+            'message' => $scene . '：本地 Go 服务版本过旧（不含 system.exec_root 特权任务，需 ≥ 1.3.2）。'
+                . '请前往<a href="/admin/cmspro/localservice/settings">设置页</a>点击「生成安装脚本」，'
+                . '以 root 权限执行脚本完成服务升级后再重试。',
+            'data' => null,
+        ];
+    }
+
+    /**
      * Linux 重启的降级路径：经本地 Go 服务执行 systemctl restart。
      * Go 服务以系统服务身份运行（root），不受 PHP disable_functions / 运行用户权限限制。
      * Go 自身会随服务重启而退出，HTTP 响应大概率中断（客户端返回 503），属预期现象；
@@ -465,9 +490,15 @@ class ServiceManager
 
         // 经 Go 执行 systemctl restart：Go 随服务重启退出，响应中断（code != 0）属预期，无需处理返回值
         // 特权命令走 system.exec_root（system.exec 自 v1.3.0 起 Linux root 下降权到 Web 用户，无法管理服务）
-        $client->exec('cmspro.localservice', 'system.exec_root', [
+        $restartRes = $client->exec('cmspro.localservice', 'system.exec_root', [
             'command' => 'systemctl restart ' . escapeshellarg($this->serviceName()),
         ], 10);
+
+        // Go 版本过旧（不含 system.exec_root 特权任务）时任务立即报错且服务不会重启，
+        // 给出「安装脚本兜底升级」的明确指引，避免轮询超时后只报含糊的失败
+        if (($restartRes['code'] ?? -1) !== 0 && $this->isExecRootUnsupported($restartRes)) {
+            return $this->execRootUnsupportedResponse('重启失败');
+        }
 
         // 轮询确认重新上线：unit RestartSec=5 + Go 启动耗时，约 6-10 秒内恢复；
         // 短超时探测避免个别请求阻塞拖长总时长（8 次 × 2s 间隔，总时长 ~20 秒内）
@@ -606,6 +637,10 @@ class ServiceManager
             $launchRes = $client->exec('cmspro.localservice', 'system.exec_root', ['command' => $command], 15);
             $exitCode = (int) ($launchRes['data']['exit_code'] ?? -1);
             if (($launchRes['code'] ?? -1) !== 0 || $exitCode !== 0) {
+                // Go 版本过旧（不含 system.exec_root 特权任务）：给出脚本兜底升级的明确指引
+                if (($launchRes['code'] ?? -1) !== 0 && $this->isExecRootUnsupported($launchRes)) {
+                    return $this->execRootUnsupportedResponse('布置延迟启动进程失败');
+                }
                 // 命令层面失败（如 systemd-run 参数错误）时以退出码 + 原始输出为准，避免 message（success）掩盖真实原因
                 $output = trim((string) ($launchRes['data']['stdout'] ?? ''));
                 $reason = ($launchRes['code'] ?? -1) !== 0
@@ -629,6 +664,10 @@ class ServiceManager
         }
 
         if (($execRes['code'] ?? -1) !== 0) {
+            // Go 版本过旧（不含 system.exec_root 特权任务）：服务未被停止，给出脚本兜底升级指引
+            if ($this->isExecRootUnsupported($execRes)) {
+                return $this->execRootUnsupportedResponse('停止服务失败');
+            }
             // Linux 下 Go 停止自身时响应必然中断（cURL error 52 等），属预期现象：
             // 轮询确认服务已下线即判定停止成功，仅在下线确认失败时返回错误
             if (!$this->isWindows() && $this->waitServiceOffline()) {

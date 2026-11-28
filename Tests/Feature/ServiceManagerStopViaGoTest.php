@@ -198,4 +198,53 @@ class ServiceManagerStopViaGoTest extends LocalserviceTestCase
         $this->assertEquals(0, $res['code'], $res['message'] ?? '');
         $this->assertTrue($res['data']['delayed_start']);
     }
+
+    public function test_Go不支持exec_root任务时返回安装脚本兜底指引(): void
+    {
+        // PHP 应用先于 Go 二进制升级的场景：旧版 Go（< 1.3.2）不认识 system.exec_root 任务，
+        // 布置延迟启动阶段立即报「不支持的任务类型」，应返回 50020 + 安装脚本兜底升级指引
+        $this->fakeGoService(
+            fn () => Http::response(['code' => 500, 'message' => '不支持的任务类型: system.exec_root']),
+            fn () => $this->curlError()
+        );
+        $manager = new LinuxTestServiceManager();
+
+        $res = $manager->stop(true);
+
+        $this->assertEquals(50020, $res['code']);
+        $this->assertStringContainsString('Go 服务版本过旧', $res['message']);
+        $this->assertStringContainsString('生成安装脚本', $res['message']);
+        $this->assertStringContainsString('/admin/cmspro/localservice/settings', $res['message']);
+    }
+
+    public function test_停止阶段Go不支持exec_root时同样返回兜底指引(): void
+    {
+        // 停止命令阶段的同类错误（防御性覆盖）：任务报不支持 exec_root 时
+        // 服务未被停止，应直接返回 50020 指引而非等待下线确认
+        $statusCount = 0;
+        $taskCount = 0;
+        Http::fake(function ($request) use (&$statusCount, &$taskCount) {
+            $url = $request->url();
+            if (str_contains($url, '/api/status')) {
+                $statusCount++;
+                return $statusCount === 1
+                    ? Http::response(['code' => 0, 'message' => 'success', 'data' => ['version' => '1.0.0']])
+                    : $this->curlError();
+            }
+            if (str_contains($url, '/api/task')) {
+                $taskCount++;
+                if ($taskCount === 1) {
+                    return Http::response(['code' => 0, 'message' => 'success', 'data' => ['stdout' => '', 'exit_code' => 0]]);
+                }
+                return Http::response(['code' => 500, 'message' => '不支持的任务类型: system.exec_root']);
+            }
+            return Http::response(['code' => 0, 'message' => 'success', 'data' => null]);
+        });
+        $manager = new LinuxTestServiceManager();
+
+        $res = $manager->stop(true);
+
+        $this->assertEquals(50020, $res['code']);
+        $this->assertStringContainsString('生成安装脚本', $res['message']);
+    }
 }

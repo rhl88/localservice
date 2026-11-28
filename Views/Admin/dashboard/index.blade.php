@@ -548,7 +548,16 @@ layui.use(['table', 'layer', 'jquery'], function(){
             $pct.text('失败').css('color', '#ff4d4f');
             $status.html('<i class="fa fa-times-circle" style="color:#ff4d4f;"></i> 更新失败');
             $detail.text('');
-            $err.show().html((d.message || '未知错误') + '<br><span style="color:#999;">可关闭此窗口，稍后在仪表盘重新发起更新。</span>');
+            if (d.error_code === 50020) {
+                // Go 版本过旧（PHP 先于 Go 升级）：给出「安装脚本兜底升级」引导
+                $err.show().html((d.message || '更新失败')
+                    + '<div style="margin-top:10px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;">'
+                    + '<a href="/admin/cmspro/localservice/settings" class="layui-btn layui-btn-sm layui-btn-normal"><i class="fa fa-download"></i> 前往设置页生成安装脚本</a>'
+                    + '<span style="color:#999;font-size:12px;">以 root 执行脚本升级本地服务后，回到此处重新发起更新</span>'
+                    + '</div>');
+            } else {
+                $err.show().html((d.message || '未知错误') + '<br><span style="color:#999;">可关闭此窗口，稍后在仪表盘重新发起更新。</span>');
+            }
         }
     }
 
