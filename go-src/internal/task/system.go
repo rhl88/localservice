@@ -45,6 +45,71 @@ func (h *SystemExecHandler) Execute(ctx context.Context, params map[string]inter
 		cmd = BuildShellCmd(ctx, command)
 	}
 
+	return runShellCmd(cmd)
+}
+
+// rootExecAllowList system.exec_root 允许以服务身份（Linux root）执行的命令前缀。
+// 背景：system.exec 自 v1.3.0 起 Linux root 下降权到 Web 用户执行，而服务更新/
+// 重启流程的 systemd-run 延迟启动与 systemctl stop/restart 需要 root 特权，
+// 降权后会报 Access denied（如「Failed to start transient timer unit」）。
+// system.exec_root 提供仅限白名单命令的 root 执行通道，避免开放任意 root 命令。
+var rootExecAllowList = []string{"systemctl", "systemd-run", "sc", "net"}
+
+// isRootAllowedCommand 校验命令首词是否在特权白名单内（大小写不敏感）
+func isRootAllowedCommand(command string) bool {
+	fields := strings.Fields(strings.TrimSpace(command))
+	if len(fields) == 0 {
+		return false
+	}
+	first := strings.ToLower(fields[0])
+	for _, p := range rootExecAllowList {
+		if first == strings.ToLower(p) {
+			return true
+		}
+	}
+	return false
+}
+
+// buildRootShellCmd 构建以服务身份（不降权）执行的 shell 命令，
+// 非白名单命令返回错误。独立成函数便于测试断言「不包装 runuser/su」。
+func buildRootShellCmd(ctx context.Context, command string) (*exec.Cmd, error) {
+	if !isRootAllowedCommand(command) {
+		return nil, fmt.Errorf("system.exec_root 仅允许服务管理类命令（systemctl/systemd-run/sc/net），拒绝执行: %s", command)
+	}
+	if runtime.GOOS == "windows" {
+		return exec.CommandContext(ctx, "cmd", "/C", command), nil
+	}
+	return exec.CommandContext(ctx, "sh", "-c", command), nil
+}
+
+// SystemExecRootHandler 以服务自身身份（Linux root / Windows LocalSystem）执行
+// 白名单内的服务管理类命令，不做降权。供服务更新/重启流程使用。
+type SystemExecRootHandler struct{}
+
+func (h *SystemExecRootHandler) Execute(ctx context.Context, params map[string]interface{}) (*TaskResult, error) {
+	command, _ := params["command"].(string)
+	if command == "" {
+		return nil, fmt.Errorf("缺少 command 参数")
+	}
+
+	timeoutSec := 30
+	if t, ok := params["timeout"].(float64); ok && t > 0 {
+		timeoutSec = int(t)
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
+	defer cancel()
+
+	cmd, err := buildRootShellCmd(ctx, command)
+	if err != nil {
+		return nil, err
+	}
+
+	return runShellCmd(cmd)
+}
+
+// runShellCmd 执行命令并统一处理 Windows GBK 输出转码与退出码
+func runShellCmd(cmd *exec.Cmd) (*TaskResult, error) {
 	output, err := cmd.CombinedOutput()
 	// Windows 终端输出为 GBK 编码，转为 UTF-8
 	if runtime.GOOS == "windows" {
@@ -87,6 +152,7 @@ func (h *SystemInfoHandler) Execute(ctx context.Context, params map[string]inter
 
 func init() {
 	Register("system.exec", &SystemExecHandler{})
+	Register("system.exec_root", &SystemExecRootHandler{})
 	Register("system.info", &SystemInfoHandler{})
 	Register("system.script", &SystemScriptHandler{})
 	Register("system.network", &SystemNetworkHandler{})

@@ -57,13 +57,14 @@ class ServiceManagerStopViaGoTest extends LocalserviceTestCase
      * status 首次在线；task 首次（布置延迟启动）由 $launchBehavior 决定（默认成功），
      * task 第二次（停止命令）由 $stopBehavior 决定；
      * 后续 status 探测由 $offlineBehavior 决定（抛连接异常=下线，正常响应=仍在线）。
-     * $capturedCommands 引用收集每次 task 请求的 command 参数，供断言布置方式。
+     * $capturedCommands 引用收集每次 task 请求的 command 参数，供断言布置方式；
+     * $capturedTypes 引用收集每次 task 请求的任务类型（特权命令应为 system.exec_root）。
      */
-    protected function fakeGoService(callable $stopBehavior, callable $offlineBehavior, ?array &$capturedCommands = null, ?callable $launchBehavior = null): void
+    protected function fakeGoService(callable $stopBehavior, callable $offlineBehavior, ?array &$capturedCommands = null, ?callable $launchBehavior = null, ?array &$capturedTypes = null): void
     {
         $statusCount = 0;
         $taskCount = 0;
-        Http::fake(function ($request) use (&$statusCount, &$taskCount, &$capturedCommands, $stopBehavior, $offlineBehavior, $launchBehavior) {
+        Http::fake(function ($request) use (&$statusCount, &$taskCount, &$capturedCommands, $stopBehavior, $offlineBehavior, $launchBehavior, &$capturedTypes) {
             $url = $request->url();
             if (str_contains($url, '/api/status')) {
                 $statusCount++;
@@ -77,6 +78,9 @@ class ServiceManagerStopViaGoTest extends LocalserviceTestCase
                 $payload = $request->data();
                 $params = (array) ($payload['params'] ?? []);
                 $capturedCommands[] = (string) ($params['command'] ?? '');
+                if ($capturedTypes !== null) {
+                    $capturedTypes[] = (string) ($payload['type'] ?? '');
+                }
                 if ($taskCount === 1) {
                     // 第一次 task：布置延迟启动，行为由 $launchBehavior 决定
                     return $launchBehavior !== null
@@ -102,10 +106,13 @@ class ServiceManagerStopViaGoTest extends LocalserviceTestCase
     {
         // 停止命令响应中断（cURL 52）；后续 status 探测连接拒绝（服务已下线）
         $captured = [];
+        $capturedTypes = [];
         $this->fakeGoService(
             fn () => $this->curlError(),
             fn () => $this->curlError(),
-            $captured
+            $captured,
+            null,
+            $capturedTypes
         );
         $manager = new LinuxTestServiceManager();
 
@@ -113,11 +120,18 @@ class ServiceManagerStopViaGoTest extends LocalserviceTestCase
 
         $this->assertEquals(0, $res['code'], $res['message'] ?? '');
         $this->assertTrue($res['data']['delayed_start']);
+        // 特权命令（systemd-run 延迟启动 / systemctl stop）必须走 system.exec_root：
+        // system.exec 自 v1.3.0 起 Linux root 下降权到 Web 用户，systemd 拒绝非特权用户
+        // 管理 服务（Access denied），降权修复会反过来弄挂更新流程
+        $this->assertCount(2, $capturedTypes);
+        $this->assertSame('system.exec_root', $capturedTypes[0]);
+        $this->assertSame('system.exec_root', $capturedTypes[1]);
         // 延迟启动经 systemd-run 一次性 timer 布置（由 PID 1 管理，不受服务 cgroup 清理影响），
         // 精度属性须用 --timer-property=AccuracySec=1s（systemd-run 无 --accuracy 选项）
         $this->assertStringContainsString('systemd-run', $captured[0]);
         $this->assertStringContainsString('--timer-property=AccuracySec=1s', $captured[0]);
         $this->assertStringContainsString('systemctl start', $captured[0]);
+        $this->assertStringContainsString('systemctl stop', $captured[1]);
     }
 
     public function test_布置延迟启动命令失败时错误信息携带退出码与原始输出(): void

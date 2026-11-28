@@ -463,7 +463,8 @@ class ServiceManager
         }
 
         // 经 Go 执行 systemctl restart：Go 随服务重启退出，响应中断（code != 0）属预期，无需处理返回值
-        $client->exec('cmspro.localservice', 'system.exec', [
+        // 特权命令走 system.exec_root（system.exec 自 v1.3.0 起 Linux root 下降权到 Web 用户，无法管理服务）
+        $client->exec('cmspro.localservice', 'system.exec_root', [
             'command' => 'systemctl restart ' . escapeshellarg($this->serviceName()),
         ], 10);
 
@@ -600,7 +601,8 @@ class ServiceManager
                 $command = 'systemd-run --on-active=10 --timer-property=AccuracySec=1s --collect systemctl start '
                     . escapeshellarg($this->serviceName());
             }
-            $launchRes = $client->exec('cmspro.localservice', 'system.exec', ['command' => $command], 15);
+            // systemd-run 创建 transient timer 需要 root 特权，走 system.exec_root（不降权）
+            $launchRes = $client->exec('cmspro.localservice', 'system.exec_root', ['command' => $command], 15);
             $exitCode = (int) ($launchRes['data']['exit_code'] ?? -1);
             if (($launchRes['code'] ?? -1) !== 0 || $exitCode !== 0) {
                 // 命令层面失败（如 systemd-run 参数错误）时以退出码 + 原始输出为准，避免 message（success）掩盖真实原因
@@ -618,7 +620,8 @@ class ServiceManager
             $execRes = $client->exec('cmspro.localservice', 'service.stop', ['name' => $this->serviceName()], 15);
             $output = (string) ($execRes['data']['output'] ?? '');
         } else {
-            $execRes = $client->exec('cmspro.localservice', 'system.exec', [
+            // systemctl stop 需要 root 特权，走 system.exec_root（不降权）
+            $execRes = $client->exec('cmspro.localservice', 'system.exec_root', [
                 'command' => 'systemctl stop ' . escapeshellarg($this->serviceName()),
             ], 15);
             $output = (string) ($execRes['data']['stdout'] ?? '');

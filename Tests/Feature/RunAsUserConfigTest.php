@@ -157,4 +157,36 @@ class RunAsUserConfigTest extends LocalserviceTestCase
         $this->assertNotFalse($goSource, 'Go 源码应存在');
         $this->assertStringContainsString('json:"run_as_user"', $goSource);
     }
+
+    public function test_privileged_commands_use_exec_root_channel(): void
+    {
+        // 特权命令（systemd-run 延迟启动 / systemctl stop / systemctl restart）
+        // 必须走 system.exec_root：system.exec 自 v1.3.0 起 Linux root 下降权，
+        // systemd 拒绝非特权用户管理服务（Access denied），会弄挂更新/重启流程
+        $managerSource = file_get_contents(app_path('Apps/CmsproLocalservice/Services/ServiceManager.php'));
+        $this->assertNotFalse($managerSource, 'ServiceManager.php 应存在');
+        // 白名单限定：Go 端仅放行服务管理类命令前缀，不开放任意 root 命令
+        $this->assertStringContainsString('systemctl', $this->goSystemSource());
+        $this->assertStringContainsString('systemd-run', $this->goSystemSource());
+        foreach (['systemd-run', 'systemctl stop', 'systemctl restart'] as $needle) {
+            $offset = strpos($managerSource, $needle);
+            $this->assertNotFalse($offset, "ServiceManager 应包含 {$needle}");
+            $nearby = substr($managerSource, max(0, $offset - 300), $offset + 300);
+            $this->assertStringContainsString(
+                "system.exec_root",
+                $nearby,
+                "{$needle} 所在调用必须使用 system.exec_root"
+            );
+        }
+    }
+
+    private function goSystemSource(): string
+    {
+        static $source = null;
+        if ($source === null) {
+            $source = file_get_contents(app_path('Apps/CmsproLocalservice/go-src/internal/task/system.go'));
+            $this->assertNotFalse($source, 'Go system.go 应存在');
+        }
+        return $source;
+    }
 }
