@@ -1,6 +1,14 @@
 # 运行产物二进制
 *.exe
 
+# 例外：Windows 版本地服务二进制需纳入版本控制。
+#
+# Bin/linux/ 下的两个二进制本就受控，若 Windows 的被 *.exe 一并排除，
+# 会导致 git checkout / stash 恢复时**静默跳过**该文件：
+# Linux 已回到目标版本、Windows 仍留在旧版本，且无任何报错。
+# （回滚 1.3.0 时已实际踩到此坑，只能靠重新编译补救）
+!Bin/windows/cmspro-local-service.exe
+
 # Windows 服务重启时自动产生的运行残留
 *.residual
 

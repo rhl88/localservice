@@ -179,6 +179,9 @@ func (h *SystemScriptHandler) Execute(ctx context.Context, params map[string]int
 	if err := os.WriteFile(scriptPath, scriptBytes, 0o700); err != nil {
 		return nil, fmt.Errorf("写入脚本文件失败: %w", err)
 	}
+	// 临时脚本以 root 属主写入且权限 0700，降权后 Web 用户进程需能读取，
+	// 故将属主修复为 Web 用户（未启用降权时为空操作）
+	ChownToWebUser(scriptPath)
 	defer os.Remove(scriptPath)
 
 	args := append(interpArgs, scriptPath)

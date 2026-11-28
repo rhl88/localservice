@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/ioutil"
 	"os"
+	"path/filepath"
 )
 
 type FileReadHandler struct{}
@@ -80,6 +81,9 @@ func (h *FileWriteHandler) Execute(ctx context.Context, params map[string]interf
 	if err != nil {
 		return nil, fmt.Errorf("写入文件失败: %w", err)
 	}
+
+	// root 运行时创建的文件属主为 root，修复为 Web 用户，保证站点进程可写
+	ChownToWebUser(path)
 
 	return &TaskResult{
 		Success: true,
@@ -160,9 +164,28 @@ func (h *FileMkdirHandler) Execute(ctx context.Context, params map[string]interf
 		return nil, fmt.Errorf("缺少 path 参数")
 	}
 
+	// 记录创建前不存在的目录（含目标及其缺失的祖先），创建后仅对这些新目录
+	// 修复属主为 Web 用户，避免改动既有目录的属主
+	var missing []string
+	for p := path; ; {
+		if _, err := os.Stat(p); err == nil {
+			break
+		}
+		missing = append(missing, p)
+		parent := filepath.Dir(p)
+		if parent == p {
+			break
+		}
+		p = parent
+	}
+
 	err := os.MkdirAll(path, 0755)
 	if err != nil {
 		return nil, fmt.Errorf("创建目录失败: %w", err)
+	}
+
+	for i := len(missing) - 1; i >= 0; i-- {
+		ChownToWebUser(missing[i])
 	}
 
 	return &TaskResult{
@@ -237,6 +260,9 @@ func (h *FileCopyHandler) Execute(ctx context.Context, params map[string]interfa
 	if err != nil {
 		return nil, fmt.Errorf("复制失败: %w", err)
 	}
+
+	// root 运行时创建的目标文件属主为 root，修复为 Web 用户，保证站点进程可读写
+	ChownToWebUser(dst)
 
 	return &TaskResult{
 		Success: true,

@@ -62,7 +62,9 @@ func (h *ProcessStartHandler) Execute(ctx context.Context, params map[string]int
 		args = append(args, fmt.Sprintf("%v", a))
 	}
 
-	cmd := exec.Command(executable, args...)
+	// Linux 以 root 运行时降权到 Web 用户执行（不绑定任务 ctx，避免常驻进程
+	// 随任务返回被终止），使进程产生的文件属主为 Web 用户而非 root
+	cmd := BuildDetachedUserCmd(executable, args...)
 	cmd.Stdout = nil
 	cmd.Stderr = nil
 	cmd.Stdin = nil
