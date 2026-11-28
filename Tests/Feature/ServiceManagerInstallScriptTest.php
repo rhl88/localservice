@@ -57,6 +57,14 @@ class TempDirInstallManager extends ServiceManager
     {
         return '';
     }
+
+    /**
+     * 强制 Linux 分支，使安装脚本内容断言在各平台测试机上一致
+     */
+    public function isWindows(): bool
+    {
+        return false;
+    }
 }
 
 /**
@@ -266,5 +274,23 @@ class ServiceManagerInstallScriptTest extends LocalserviceTestCase
 
         $this->assertEquals(50015, $res['code']);
         $this->assertStringContainsString('不存在或已失效', $res['message']);
+    }
+
+    public function test_安装脚本对已运行服务使用restart而非start(): void
+    {
+        // 背景：systemd 对已运行服务执行 start 是空操作——重装/原地升级场景下
+        // 运行进程仍是旧二进制（仪表盘版本不更新、重启按钮报 Go 版本过旧）。
+        // 安装脚本必须用 restart 保证运行进程与落盘二进制一致
+        $this->fakeVersionServer();
+        $manager = $this->newManager();
+        @file_put_contents($manager->currentBinaryPath(), $this->binaryContent);
+        $manager->fakeLocalVersion = $this->latest['version'];
+
+        $res = $manager->installScriptStart();
+
+        $this->assertEquals(0, $res['code'], $res['message'] ?? '');
+        $script = (string) file_get_contents($res['data']['result']['script_path']);
+        $this->assertStringContainsString('systemctl restart "$SERVICE_NAME"', $script);
+        $this->assertStringNotContainsString('systemctl start "$SERVICE_NAME"', $script);
     }
 }

@@ -142,6 +142,10 @@ class ServiceManager
                 . "  exit /b 1\r\n"
                 . ")\r\n"
                 . "echo 注册成功，正在启动服务...\r\n"
+                // 服务已在运行时 sc start 会报「已在运行」而保持旧进程——
+                // 先 stop 再 start，保证运行进程与新落盘的二进制一致（原地升级场景）
+                . "sc stop \"" . $name . "\" >nul 2>&1\r\n"
+                . "timeout /t 3 /nobreak >nul\r\n"
                 . "sc start \"" . $name . "\"\r\n"
                 . "echo 完成。\r\n"
                 . "pause\r\n";
@@ -214,7 +218,10 @@ class ServiceManager
                 . "cp \"" . $unitPath . "\" \"\$UNIT_FILE\"\n"
                 . "systemctl daemon-reload\n"
                 . "systemctl enable \"\$SERVICE_NAME\"\n"
-                . "systemctl start \"\$SERVICE_NAME\"\n\n"
+                // 用 restart 而非 start：systemd 对已运行服务 start 是空操作，
+                // 重装/原地升级场景下运行进程仍是旧二进制（仪表盘版本不更新、
+                // 重启按钮报 Go 版本过旧）；restart 对未运行/已运行均生效
+                . "systemctl restart \"\$SERVICE_NAME\"\n\n"
                 . "restoreSystemdDir\n\n"
                 . "echo \"安装完成，服务状态：\"\n"
                 . "systemctl status \"\$SERVICE_NAME\" --no-pager\n";

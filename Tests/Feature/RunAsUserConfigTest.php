@@ -168,12 +168,18 @@ class RunAsUserConfigTest extends LocalserviceTestCase
         // 白名单限定：Go 端仅放行服务管理类命令前缀，不开放任意 root 命令
         $this->assertStringContainsString('systemctl', $this->goSystemSource());
         $this->assertStringContainsString('systemd-run', $this->goSystemSource());
-        foreach (['systemd-run', 'systemctl stop', 'systemctl restart'] as $needle) {
+        // PHP 调用点断言：以任务参数行为锚点，其附近必须出现 system.exec_root
+        // （不能全文搜索 systemctl restart——安装脚本内容里也有该 shell 文本，与任务通道无关）
+        foreach ([
+            "'command' => 'systemctl restart ' . escapeshellarg(\$this->serviceName()),",
+            "'command' => 'systemctl stop ' . escapeshellarg(\$this->serviceName()),",
+            "'systemd-run --on-active=10 --timer-property=AccuracySec=1s --collect systemctl start '",
+        ] as $needle) {
             $offset = strpos($managerSource, $needle);
             $this->assertNotFalse($offset, "ServiceManager 应包含 {$needle}");
-            $nearby = substr($managerSource, max(0, $offset - 300), $offset + 300);
+            $nearby = substr($managerSource, max(0, $offset - 300), 600);
             $this->assertStringContainsString(
-                "system.exec_root",
+                'system.exec_root',
                 $nearby,
                 "{$needle} 所在调用必须使用 system.exec_root"
             );
