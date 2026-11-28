@@ -92,6 +92,33 @@ class ServiceApiController
     }
 
     /**
+     * 发起安装脚本分段生成任务（start）：二进制需下载时创建任务返回 run_id，
+     * 无需下载时本次直接生成（step=finished）。交互模式与更新流程一致，
+     * 避免单请求同步下载几十 MB 无进度且被网关超时中断。
+     */
+    public function installScriptStart()
+    {
+        $res = $this->manager->installScriptStart();
+        if ($res['code'] !== 0) {
+            return ApiResponse::error($res['code'], $res['message'], $res['data'] ?? null);
+        }
+        return ApiResponse::success($res['data']);
+    }
+
+    /**
+     * 推进安装脚本分段生成任务的下一步（前端轮询直至 finished/failed）。
+     */
+    public function installScriptStep()
+    {
+        $runId = (string) request()->query('run_id', '');
+        $res = $this->manager->installScriptStep($runId !== '' ? $runId : null);
+        if ($res['code'] !== 0) {
+            return ApiResponse::error($res['code'], $res['message'], $res['data'] ?? null);
+        }
+        return ApiResponse::success($res['data']);
+    }
+
+    /**
      * 生成卸载脚本。
      */
     public function uninstallScript()

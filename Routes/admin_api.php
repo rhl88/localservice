@@ -15,6 +15,8 @@ Route::get('/service/status', [ServiceApiController::class, 'status']);
 Route::get('/service/commands', [ServiceApiController::class, 'commands']);
 Route::get('/service/installed-apps', [ServiceApiController::class, 'installedApps']);
 Route::post('/service/install-script', [ServiceApiController::class, 'installScript']);
+Route::post('/service/install-script/start', [ServiceApiController::class, 'installScriptStart']);
+Route::get('/service/install-script/step', [ServiceApiController::class, 'installScriptStep']);
 Route::post('/service/uninstall-script', [ServiceApiController::class, 'uninstallScript']);
 Route::post('/service/start', [ServiceApiController::class, 'start']);
 Route::post('/service/stop', [ServiceApiController::class, 'stop']);

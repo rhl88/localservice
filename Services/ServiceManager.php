@@ -4,6 +4,7 @@ namespace App\Apps\CmsproLocalservice\Services;
 
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
 
 /**
  * 本地服务生命周期管理（Windows/Linux 双平台）。
@@ -1044,20 +1045,8 @@ class ServiceManager
      */
     protected function downloadBinary(?array $latest = null): array
     {
-        $appPath = $this->appPath();
-
-        if ($this->isWindows()) {
-            $saveDir = $appPath . DIRECTORY_SEPARATOR . 'Bin' . DIRECTORY_SEPARATOR . 'windows';
-            $savePath = $saveDir . DIRECTORY_SEPARATOR . 'cmspro-local-service.exe';
-        } else {
-            // Linux 下自动检测架构（php_uname 为纯 PHP 函数，不受 disable_functions 影响）
-            if (in_array(php_uname('m'), ['aarch64', 'arm64'], true)) {
-                $savePath = $appPath . DIRECTORY_SEPARATOR . 'Bin' . DIRECTORY_SEPARATOR . 'linux' . DIRECTORY_SEPARATOR . 'cmspro-local-service-arm64';
-            } else {
-                $savePath = $appPath . DIRECTORY_SEPARATOR . 'Bin' . DIRECTORY_SEPARATOR . 'linux' . DIRECTORY_SEPARATOR . 'cmspro-local-service';
-            }
-            $saveDir = dirname($savePath);
-        }
+        $savePath = $this->binarySavePath();
+        $saveDir = dirname($savePath);
 
         // 确保目标目录存在
         if (!is_dir($saveDir)) {
@@ -1120,5 +1109,345 @@ class ServiceManager
         } catch (\Throwable $e) {
             return ['code' => 500, 'message' => '下载二进制文件异常: ' . $e->getMessage()];
         }
+    }
+
+    /**
+     * 当前平台二进制下载保存路径（与 currentBinaryPath 的架构判定一致）。
+     */
+    protected function binarySavePath(): string
+    {
+        if ($this->isWindows()) {
+            return $this->appPath() . DIRECTORY_SEPARATOR . 'Bin' . DIRECTORY_SEPARATOR . 'windows' . DIRECTORY_SEPARATOR . 'cmspro-local-service.exe';
+        }
+        // Linux 下自动检测架构（php_uname 为纯 PHP 函数，不受 disable_functions 影响）
+        if (in_array(php_uname('m'), ['aarch64', 'arm64'], true)) {
+            return $this->appPath() . DIRECTORY_SEPARATOR . 'Bin' . DIRECTORY_SEPARATOR . 'linux' . DIRECTORY_SEPARATOR . 'cmspro-local-service-arm64';
+        }
+        return $this->appPath() . DIRECTORY_SEPARATOR . 'Bin' . DIRECTORY_SEPARATOR . 'linux' . DIRECTORY_SEPARATOR . 'cmspro-local-service';
+    }
+
+    // ============ 安装脚本分段状态机 ============
+    // 背景：生成安装脚本前需确保二进制为版本服务器最新版，本地落后时同步下载几十 MB，
+    // 原单请求同步下载无进度且可能被网关超时中断（502）。
+    // 现对齐仪表盘更新流程的分段状态机模式：start 创建任务 → 前端轮询 step 推进
+    // （下载 15 秒时间片 + Range 断点续传 → 校验落盘 → 生成脚本）→ finished/failed 终态。
+
+    /**
+     * 安装脚本任务状态文件路径。
+     */
+    protected function installStatePath(): string
+    {
+        return $this->scriptDir() . DIRECTORY_SEPARATOR . 'install_state.json';
+    }
+
+    /**
+     * 读取安装脚本任务状态（不存在或非法时返回 null）。
+     */
+    protected function readInstallState(): ?array
+    {
+        $path = $this->installStatePath();
+        if (!is_file($path)) {
+            return null;
+        }
+        $state = json_decode((string) file_get_contents($path), true);
+        return is_array($state) ? $state : null;
+    }
+
+    /**
+     * 写入安装脚本任务状态并刷新心跳时间。
+     */
+    protected function saveInstallState(array $state): void
+    {
+        $state['updated_at'] = date('Y-m-d H:i:s');
+        @file_put_contents($this->installStatePath(), json_encode($state, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+    }
+
+    /**
+     * 标记安装脚本任务失败并返回错误响应。
+     */
+    protected function failInstallState(array &$state, int $code, string $message): array
+    {
+        $state['step'] = 'failed';
+        $state['error_code'] = $code;
+        $state['message'] = $message;
+        $this->saveInstallState($state);
+        return ['code' => $code, 'message' => $message, 'data' => $this->publicInstallState($state)];
+    }
+
+    /**
+     * 提取前端可见的状态子集（隐藏文件路径等内部信息）。
+     */
+    protected function publicInstallState(array $state): array
+    {
+        return [
+            'run_id' => $state['run_id'] ?? '',
+            'step' => $state['step'] ?? 'download',
+            'version' => $state['version'] ?? '',
+            'downloaded_bytes' => (int) ($state['downloaded_bytes'] ?? 0),
+            'expected_size' => (int) ($state['expected_size'] ?? 0),
+            'progress' => ($state['expected_size'] ?? 0) > 0
+                ? min(100, (int) round(($state['downloaded_bytes'] ?? 0) / $state['expected_size'] * 100))
+                : null,
+            'error_code' => (int) ($state['error_code'] ?? 0),
+            'message' => $state['message'] ?? '',
+            'result' => $state['result'] ?? null,
+        ];
+    }
+
+    /**
+     * 发起安装脚本生成（分段状态机 start）。
+     * 判定逻辑与 ensureBinaryUpToDate 一致：
+     * - 本地二进制已是最新（或版本服务器不可达但有本地文件）→ 本次调用内直接生成，step=finished；
+     * - 需要下载 → 创建任务返回 run_id，前端轮询 step；
+     * - 页面刷新后重新点击时自动恢复进行中的任务（60 秒内有心跳），不重复下载。
+     *
+     * @return array{code:int, message:string, data?:array} data: publicInstallState 结构
+     */
+    public function installScriptStart(): array
+    {
+        // 进行中的任务（60 秒内有心跳）自动恢复进度而非拒绝（页面刷新 / 重复点击场景）
+        $state = $this->readInstallState();
+        if ($state !== null && !in_array($state['step'], ['finished', 'failed'], true)
+            && (time() - strtotime($state['updated_at'] ?? '1970-01-01')) < 60) {
+            return ['code' => 0, 'message' => '恢复进行中的任务', 'data' => $this->publicInstallState($state)];
+        }
+
+        $binary = $this->currentBinaryPath();
+        $localExists = is_file($binary);
+
+        $latestRes = $this->fetchLatestVersion();
+        if ($latestRes['code'] !== 0) {
+            // 版本服务器不可达：有本地文件时降级生成（与原同步逻辑一致）
+            if ($localExists) {
+                return $this->generateInstallScriptNow('版本服务器不可达，使用本地已有二进制');
+            }
+            return ['code' => $latestRes['code'], 'message' => $latestRes['message']];
+        }
+
+        $latest = $latestRes['data'];
+        if ($localExists && $this->localBinaryVersion() === (string) $latest['version']) {
+            return $this->generateInstallScriptNow('本地二进制已是最新版本 v' . $latest['version']);
+        }
+
+        // 需要下载：清理残留临时文件，创建分段下载任务
+        $savePath = $this->binarySavePath();
+        $saveDir = dirname($savePath);
+        if (!is_dir($saveDir)) {
+            @mkdir($saveDir, 0755, true);
+        }
+        if (!is_writable($saveDir)) {
+            return ['code' => 500, 'message' => '目录不可写，无法下载二进制文件: ' . $saveDir];
+        }
+        $tmpPath = $savePath . '.downloading';
+        @unlink($tmpPath);
+
+        $state = [
+            'run_id' => Str::random(16),
+            'step' => 'download',
+            'downloaded_bytes' => 0,
+            'download_retries' => 0,
+            'tmp_path' => $tmpPath,
+            'save_path' => $savePath,
+            'expected_size' => (int) ($latest['file_size'] ?? 0),
+            'checksum' => (string) ($latest['checksum'] ?? ''),
+            'version' => (string) ($latest['version'] ?? ''),
+            'download_url' => $latest['download_url'],
+            'local_exists' => $localExists,
+            'error_code' => 0,
+            'message' => '准备下载 v' . ($latest['version'] ?? '?'),
+        ];
+        $this->saveInstallState($state);
+        return ['code' => 0, 'message' => 'success', 'data' => $this->publicInstallState($state)];
+    }
+
+    /**
+     * 推进安装脚本任务的下一步（download / generate 单步）。
+     * 每次调用只推进一个可短时完成的工作单元，前端循环调用直至 finished/failed。
+     *
+     * @return array{code:int, message:string, data?:array} data: publicInstallState 结构
+     */
+    public function installScriptStep(?string $runId): array
+    {
+        $state = $this->readInstallState();
+        if ($state === null || $runId === null || ($state['run_id'] ?? '') !== $runId) {
+            return ['code' => 50015, 'message' => '安装脚本任务不存在或已失效，请重新生成'];
+        }
+
+        // 已终态：幂等返回，防止前端重复轮询报错
+        if (in_array($state['step'], ['finished', 'failed'], true)) {
+            return ['code' => 0, 'message' => $state['message'] ?? '', 'data' => $this->publicInstallState($state)];
+        }
+
+        try {
+            $res = match ($state['step']) {
+                'download' => $this->installStepDownload($state),
+                'generate' => $this->installStepGenerate($state),
+                default => $this->failInstallState($state, 50015, '未知步骤：' . $state['step']),
+            };
+        } catch (\Throwable $e) {
+            $res = $this->failInstallState($state, 500, '生成过程异常：' . $e->getMessage());
+        }
+
+        return $res;
+    }
+
+    /**
+     * 下载步骤：单时间片下载（超时中断保留已下载内容，下一轮断点续传），
+     * 完整后校验（错误响应识别 / 大小 / SHA256）并落盘为正式二进制，转入 generate 步骤。
+     * 模式与 UpdateService::stepDownload 一致。
+     */
+    protected function installStepDownload(array &$state): array
+    {
+        $chunkPath = $state['tmp_path'] . '.chunk';
+        $interrupted = false;
+        $statusCode = 0;
+
+        // 单时间片限制在 15 秒内：超时抛异常即中断本轮，已写入 chunk 的内容不丢弃
+        try {
+            $http = Http::timeout(15)->withOptions(['verify' => false, 'sink' => $chunkPath]);
+            if ($state['downloaded_bytes'] > 0) {
+                $http = $http->withHeaders(['Range' => 'bytes=' . $state['downloaded_bytes'] . '-']);
+            }
+            $response = $http->get(UpdateService::SERVER_BASE_URL . $state['download_url']);
+            $statusCode = $response->status();
+        } catch (\Throwable $e) {
+            $interrupted = true;
+        }
+
+        // 合并本轮分片到主临时文件
+        if (is_file($chunkPath)) {
+            $chunkSize = filesize($chunkPath);
+            if ($chunkSize > 0) {
+                if ($statusCode === 200 && $state['downloaded_bytes'] > 0) {
+                    // 服务器不支持断点续传（返回全量 200），覆盖重下
+                    @rename($chunkPath, $state['tmp_path']);
+                    $state['downloaded_bytes'] = $chunkSize;
+                } else {
+                    // 206 断点续传（或首轮全量 200），追加到主文件
+                    $this->appendDownloadFile($chunkPath, $state['tmp_path']);
+                    $state['downloaded_bytes'] += $chunkSize;
+                    @unlink($chunkPath);
+                }
+            }
+        }
+
+        $done = $state['expected_size'] > 0 && $state['downloaded_bytes'] >= $state['expected_size'];
+
+        // 中断且尚未完成：记录进度等待下一轮；连续多次零进展则判定失败
+        if ($interrupted && !$done) {
+            $hasProgress = (is_file($chunkPath) && filesize($chunkPath) > 0) || $state['downloaded_bytes'] > 0;
+            if ($hasProgress) {
+                $state['download_retries'] = 0;
+            } else {
+                $state['download_retries'] += 1;
+                if ($state['download_retries'] > 5) {
+                    return $this->failInstallState($state, 500, '下载连续多次无进展，请稍后重试');
+                }
+            }
+            $state['message'] = '下载中';
+            $this->saveInstallState($state);
+            return ['code' => 0, 'message' => 'success', 'data' => $this->publicInstallState($state)];
+        }
+
+        return $this->finishInstallDownload($state);
+    }
+
+    /**
+     * 下载完整性校验并落盘为正式二进制（含执行权限与版本标记），转入 generate 步骤。
+     */
+    protected function finishInstallDownload(array &$state): array
+    {
+        $tmpPath = $state['tmp_path'];
+        if (!is_file($tmpPath) || filesize($tmpPath) === 0) {
+            return $this->failInstallState($state, 500, '下载内容为空');
+        }
+
+        // 业务错误 JSON 可能被保存为文件（HTTP 200 + 错误体），先按头两字节识别
+        $head = (string) file_get_contents($tmpPath, false, null, 0, 2);
+        if (str_starts_with($head, '{')) {
+            $json = json_decode((string) file_get_contents($tmpPath), true);
+            return $this->failInstallState($state, 500, '下载到的是错误响应而非服务文件：' . ($json['message'] ?? '未知错误'));
+        }
+
+        if ($state['expected_size'] > 0 && filesize($tmpPath) !== $state['expected_size']) {
+            return $this->failInstallState($state, 500, '文件大小校验失败（期望 ' . $state['expected_size'] . ' 字节，实际 ' . filesize($tmpPath) . ' 字节）');
+        }
+
+        if ($state['checksum'] !== '' && hash_file('sha256', $tmpPath) !== $state['checksum']) {
+            return $this->failInstallState($state, 500, '文件 SHA256 校验失败，下载内容可能已损坏');
+        }
+
+        // 落盘为正式二进制
+        if (!@rename($tmpPath, $state['save_path'])) {
+            if (!@copy($tmpPath, $state['save_path'])) {
+                return $this->failInstallState($state, 500, '保存二进制文件失败：' . $state['save_path']);
+            }
+            @unlink($tmpPath);
+        }
+        if (!$this->isWindows()) {
+            @chmod($state['save_path'], 0755);
+        }
+        $this->writeBinaryVersion($state['version']);
+
+        $state['step'] = 'generate';
+        $state['message'] = '下载完成，正在生成脚本';
+        $this->saveInstallState($state);
+        return ['code' => 0, 'message' => 'success', 'data' => $this->publicInstallState($state)];
+    }
+
+    /**
+     * 生成步骤：二进制已就绪，调用既有 installScript() 生成脚本并转入终态。
+     * 下载失败但本地有旧文件时，installScript 内部的降级逻辑沿用本地文件（与原行为一致）。
+     */
+    protected function installStepGenerate(array &$state): array
+    {
+        $res = $this->installScript();
+        if ($res['code'] !== 0) {
+            return $this->failInstallState($state, $res['code'], $res['message']);
+        }
+
+        $state['step'] = 'finished';
+        $state['message'] = '安装脚本已生成';
+        $state['result'] = $res['data'] ?? [];
+        $this->saveInstallState($state);
+        return ['code' => 0, 'message' => 'success', 'data' => $this->publicInstallState($state)];
+    }
+
+    /**
+     * 无需下载时本次调用内直接生成脚本（ finished 终态）。
+     */
+    protected function generateInstallScriptNow(string $note): array
+    {
+        $res = $this->installScript();
+        if ($res['code'] !== 0) {
+            return ['code' => $res['code'], 'message' => $res['message']];
+        }
+        $state = [
+            'run_id' => Str::random(16),
+            'step' => 'finished',
+            'message' => '安装脚本已生成（' . $note . '）',
+            'result' => $res['data'] ?? [],
+        ];
+        $this->saveInstallState($state);
+        return ['code' => 0, 'message' => 'success', 'data' => $this->publicInstallState($state)];
+    }
+
+    /**
+     * 将分片文件内容追加到目标文件末尾。
+     */
+    protected function appendDownloadFile(string $source, string $target): void
+    {
+        $src = @fopen($source, 'rb');
+        if ($src === false) {
+            return;
+        }
+        $dst = @fopen($target, 'ab');
+        if ($dst === false) {
+            fclose($src);
+            return;
+        }
+        stream_copy_to_stream($src, $dst);
+        fclose($src);
+        fclose($dst);
     }
 }

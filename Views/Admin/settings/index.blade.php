@@ -437,39 +437,224 @@ layui.use(['form', 'layer', 'jquery', 'element'], function(){
 
     loadServiceCommands();
 
+    // ============ 生成安装脚本（分段状态机：start → 轮询 step → 终态） ============
+    // 交互与仪表盘「更新本地服务」一致：步骤条 + 进度条 + 实时状态，
+    // 二进制需从版本服务器下载时逐片推进（断点续传），不再是无进度的单请求长等待。
+
+    var installRunning = false;
+    var insLayerIdx = null;
+
+    function closeInstallDialog() {
+        if (insLayerIdx !== null) {
+            layer.close(insLayerIdx);
+            insLayerIdx = null;
+        }
+    }
+
+    function insStepNode(id, text, seq) {
+        return '<div class="ins-step" id="' + id + '">'
+            + '<div class="ins-step-dot">' + seq + '</div>'
+            + '<div class="ins-step-text">' + text + '</div></div>';
+    }
+
+    function openInstallDialog() {
+        var html = '<style>'
+            + '@keyframes insSlide{0%{left:-40%}100%{left:100%}}'
+            + '.ins-steps{display:flex;align-items:center;margin-bottom:20px;}'
+            + '.ins-step{display:flex;flex-direction:column;align-items:center;gap:5px;min-width:46px;}'
+            + '.ins-step-dot{width:22px;height:22px;border-radius:50%;background:#eef1f6;color:#bbb;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:600;transition:all .3s;}'
+            + '.ins-step.active .ins-step-dot{background:#1e9fff;color:#fff;box-shadow:0 0 0 4px rgba(30,159,255,.15);}'
+            + '.ins-step.done .ins-step-dot{background:#52c41a;color:#fff;}'
+            + '.ins-step-text{font-size:12px;color:#999;white-space:nowrap;}'
+            + '.ins-step.active .ins-step-text{color:#1e9fff;font-weight:600;}'
+            + '.ins-step.done .ins-step-text{color:#52c41a;}'
+            + '.ins-step-line{flex:1;height:2px;background:#eef1f6;margin:0 8px 18px;transition:background .3s;}'
+            + '.ins-step-line.done{background:#52c41a;}'
+            + '</style>'
+            + '<div style="padding:20px 24px 18px;">'
+            + '<div class="ins-steps">'
+            + insStepNode('insStepDownload', '下载', '1')
+            + '<div class="ins-step-line"></div>'
+            + insStepNode('insStepGenerate', '生成脚本', '2')
+            + '<div class="ins-step-line"></div>'
+            + insStepNode('insStepDone', '完成', '<i class="fa fa-check"></i>')
+            + '</div>'
+            + '<div style="background:#eef1f6;border-radius:5px;height:10px;overflow:hidden;position:relative;">'
+            + '<div id="insBar" style="width:0%;height:100%;background:linear-gradient(90deg,#1e9fff,#4da8ff);border-radius:5px;transition:width .4s ease;"></div>'
+            + '<div id="insBarAnim" style="display:none;position:absolute;top:0;left:-40%;width:40%;height:100%;background:linear-gradient(90deg,transparent,rgba(30,159,255,.35),transparent);animation:insSlide 1.2s infinite linear;"></div>'
+            + '</div>'
+            + '<div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;font-size:13px;color:#666;">'
+            + '<span id="insStatus"><i class="fa fa-spinner fa-spin" style="color:#1e9fff;"></i> 准备下载...</span>'
+            + '<span id="insPercent" style="font-weight:600;color:#1e9fff;"></span>'
+            + '</div>'
+            + '<div id="insDetail" style="margin-top:4px;font-size:12px;color:#aaa;text-align:right;"></div>'
+            + '<div id="insError" style="display:none;margin-top:12px;padding:10px 12px;background:#fff2f0;border:1px solid #ffccc7;border-radius:4px;color:#ff4d4f;font-size:12px;line-height:1.7;"></div>'
+            + '</div>';
+        insLayerIdx = layer.open({
+            type: 1,
+            title: '<i class="fa fa-download" style="color:#1e9fff;"></i> 生成安装脚本',
+            area: '440px',
+            content: html,
+            shade: [0.3, '#000'],
+            closeBtn: 2
+        });
+    }
+
+    function fmtInsBytes(n) {
+        n = parseInt(n, 10);
+        if (isNaN(n) || n < 0) return '-';
+        if (n < 1024) return n + ' B';
+        if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+        return (n / 1024 / 1024).toFixed(2) + ' MB';
+    }
+
+    // 按步骤状态渲染弹窗（对已关闭弹窗操作为 jQuery 空集，无害）
+    function renderInstallUI(d) {
+        var $bar = $('#insBar'), $anim = $('#insBarAnim'), $pct = $('#insPercent');
+        var $status = $('#insStatus'), $detail = $('#insDetail'), $err = $('#insError');
+        var $dl = $('#insStepDownload'), $gen = $('#insStepGenerate'), $done = $('#insStepDone');
+        var lines = $('.ins-step-line');
+
+        $dl.removeClass('active done');
+        $gen.removeClass('active done');
+        $done.removeClass('active done');
+        lines.removeClass('done');
+
+        if (d.step === 'download') {
+            $dl.addClass('active');
+            var p = d.progress;
+            $bar.css('background', 'linear-gradient(90deg,#1e9fff,#4da8ff)').css('width', (p !== null ? p : 0) + '%');
+            $anim.show();
+            $pct.text(p !== null ? p + '%' : '');
+            $status.html('<i class="fa fa-spinner fa-spin" style="color:#1e9fff;"></i> 正在下载服务文件 v' + (d.version || '') + '...');
+            $detail.text(fmtInsBytes(d.downloaded_bytes) + ' / ' + (d.expected_size > 0 ? fmtInsBytes(d.expected_size) : '未知大小'));
+        } else if (d.step === 'generate') {
+            $dl.addClass('done').find('.ins-step-dot').html('<i class="fa fa-check"></i>');
+            lines.eq(0).addClass('done');
+            $gen.addClass('active');
+            $bar.css('background', 'linear-gradient(90deg,#faad14,#ffc53d)').css('width', '100%');
+            $anim.show();
+            $pct.text('');
+            $status.html('<i class="fa fa-refresh fa-spin" style="color:#faad14;"></i> 正在生成安装脚本...');
+            $detail.text('');
+        } else if (d.step === 'finished') {
+            $dl.addClass('done').find('.ins-step-dot').html('<i class="fa fa-check"></i>');
+            $gen.addClass('done').find('.ins-step-dot').html('<i class="fa fa-check"></i>');
+            lines.addClass('done');
+            $done.addClass('done');
+            $bar.css('background', '#52c41a').css('width', '100%');
+            $anim.hide();
+            $pct.text('100%').css('color', '#52c41a');
+            $status.html('<i class="fa fa-check-circle" style="color:#52c41a;"></i> ' + (d.message || '安装脚本已生成'));
+            $detail.text('');
+        } else if (d.step === 'failed') {
+            $bar.css('background', '#ff4d4f').css('width', '100%');
+            $anim.hide();
+            $pct.text('失败').css('color', '#ff4d4f');
+            $status.html('<i class="fa fa-times-circle" style="color:#ff4d4f;"></i> 生成失败');
+            $detail.text('');
+            $err.show().html((d.message || '未知错误') + '<br><span style="color:#999;">可关闭此窗口，稍后重新点击「生成安装脚本」。</span>');
+        }
+    }
+
+    // 脚本生成结果提示（复用页面既有 tip 区展示）
+    function showInstallResult(result) {
+        if (!result || !result.script_path) return;
+        var tip = $('#pathTip');
+        @if(PHP_OS_FAMILY === 'Windows')
+        tip.show().html(
+            '<i class="fa fa-info-circle"></i> 脚本已生成：<strong>' + result.script_path + '</strong><br>'
+            + '二进制文件：<strong>' + result.binary_path + '</strong><br>'
+            + '请<strong style="color:#c00;">右键</strong>以<strong>管理员身份运行</strong>该脚本安装服务。'
+        );
+        @else
+        tip.show().html(
+            '<i class="fa fa-info-circle"></i> 脚本已生成：<strong>' + result.script_path + '</strong><br>'
+            + '二进制文件：<strong>' + result.binary_path + '</strong><br>'
+            + '请以 <strong style="color:#c00;">root 权限</strong>执行：<code>sudo bash ' + result.script_path + '</code>'
+        );
+        @endif
+    }
+
+    // 循环推进安装脚本任务直至终态
+    function runInstallSteps(runId) {
+        openInstallDialog();
+        var nextStep = function() {
+            $.ajax({
+                url: API + '/service/install-script/step',
+                type: 'GET',
+                dataType: 'json',
+                data: { run_id: runId },
+                timeout: 60000,
+                success: function(res) {
+                    var d = res.data;
+                    // 无状态数据的异常响应：直接终止
+                    if (!d || !d.step) {
+                        installRunning = false;
+                        closeInstallDialog();
+                        layer.msg(res.message || '生成失败', {icon: 2, time: 8000});
+                        return;
+                    }
+                    renderInstallUI(d);
+                    if (d.step === 'finished') {
+                        installRunning = false;
+                        if (d.result) showInstallResult(d.result);
+                        // 弹窗展示完成态 2 秒后自动关闭
+                        setTimeout(function() {
+                            closeInstallDialog();
+                            layer.msg(d.message || '安装脚本已生成', {icon: 1, time: 2500});
+                        }, 2000);
+                        return;
+                    }
+                    if (d.step === 'failed') {
+                        installRunning = false;
+                        return;
+                    }
+                    // 未到终态：继续推进
+                    setTimeout(nextStep, 600);
+                },
+                error: function(xhr) {
+                    installRunning = false;
+                    closeInstallDialog();
+                    var msg = '请求失败';
+                    try { msg = JSON.parse(xhr.responseText).message || msg; } catch(e) {}
+                    layer.msg(msg, {icon: 2, time: 8000});
+                }
+            });
+        };
+        nextStep();
+    }
+
     // 生成安装脚本
     $('#btnInstall').click(function() {
-        var idx = layer.load(1, { content: '正在生成安装脚本（如需下载二进制文件请稍候）...', shade: [0.3, '#000'] });
+        if (installRunning) return;
+        var loadIdx = layer.load(1, { content: '正在发起...' });
         $.ajax({
-            url: API + '/service/install-script',
+            url: API + '/service/install-script/start',
             type: 'POST',
             dataType: 'json',
+            timeout: 60000,
             success: function(res) {
-                layer.close(idx);
-                if (res.code === 0) {
-                    var d = res.data;
-                    var tip = $('#pathTip');
-                    @if(PHP_OS_FAMILY === 'Windows')
-                    tip.show().html(
-                        '<i class="fa fa-info-circle"></i> 脚本已生成：<strong>' + d.script_path + '</strong><br>'
-                        + '二进制文件：<strong>' + d.binary_path + '</strong><br>'
-                        + '请<strong style="color:#c00;">右键</strong>以<strong>管理员身份运行</strong>该脚本安装服务。'
-                    );
-                    @else
-                    tip.show().html(
-                        '<i class="fa fa-info-circle"></i> 脚本已生成：<strong>' + d.script_path + '</strong><br>'
-                        + '二进制文件：<strong>' + d.binary_path + '</strong><br>'
-                        + '请以 <strong style="color:#c00;">root 权限</strong>执行：<code>sudo bash ' + d.script_path + '</code>'
-                    );
-                    @endif
-                    layer.msg('安装脚本已生成', {icon: 1, time: 2000});
-                } else {
-                    layer.msg(res.message || '生成失败', {icon: 2, time: 2000});
+                layer.close(loadIdx);
+                if (res.code !== 0 || !res.data || !res.data.step) {
+                    layer.msg(res.message || '发起失败', {icon: 2, time: 5000});
+                    return;
                 }
+                var d = res.data;
+                if (d.step === 'finished') {
+                    // 无需下载（本地二进制已是最新或版本服务器不可达降级），直接展示结果
+                    if (d.result) showInstallResult(d.result);
+                    layer.msg(d.message || '安装脚本已生成', {icon: 1, time: 2000});
+                    return;
+                }
+                installRunning = true;
+                runInstallSteps(d.run_id);
             },
-            error: function() {
-                layer.close(idx);
-                layer.msg('请求失败', {icon: 2, time: 2000});
+            error: function(xhr) {
+                layer.close(loadIdx);
+                var msg = '发起失败';
+                try { msg = JSON.parse(xhr.responseText).message || msg; } catch(e) {}
+                layer.msg(msg, {icon: 2, time: 8000});
             }
         });
     });
